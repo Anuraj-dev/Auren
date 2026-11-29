@@ -78,12 +78,15 @@ def handle(brain, text: str, replied=lambda text: None) -> None:
         print(f"{RED}brain error: {e}{END}")
 
 
-def _follow_memory(brain, seen: tuple[bool, int]) -> tuple[bool, int]:
+def _follow_memory(brain, seen: tuple[bool, int], runtime=None, session: str = "") -> tuple[bool, int]:
     """Memory was turned on or off, or wiped, since the brain started (by the daemon, or `auren memory`):
-    it starts again, as the daemon's does, since its prompt and tools are fixed when it starts."""
+    it starts again, as the daemon's does, since its prompt and tools are fixed when it starts. The
+    runtime is told first: forget() warms the new Claude now, and its prompt goes by what the runtime says."""
     from . import memory
     now = memory.state()
     if now[0] != seen[0] or (now[0] and now[1] != seen[1]):
+        if runtime is not None:
+            runtime.set_memory(session, now)
         if hasattr(brain, "forget"):
             brain.forget()
         else:                               # the backup brain alone (--backup) starts fresh each request
@@ -303,7 +306,7 @@ def main() -> None:
                 except EOFError:
                     break
                 if text:
-                    seen = _follow_memory(brain, seen)
+                    seen = _follow_memory(brain, seen, runtime, session)
                     runtime.new_turn(session, said=text, memory=seen)
                     handle(brain, text, lambda t: runtime.replied(session, t))
     finally:

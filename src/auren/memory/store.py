@@ -57,7 +57,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .guard import TOMBSTONES, Guard, marks
+from .guard import SLUG_MAX, TOMBSTONES, Guard, marks
 
 PLACES = ("core", "prefs", "loops", "people", "projects", "secrets")
 NAMED = ("people", "projects")             # one file per person or project
@@ -79,7 +79,7 @@ def beside(root: Path, suffix: str) -> Path:
 def _locked(root: Path, exclusive: bool):
     path = beside(root, LOCKFILE)
     holds = _held.__dict__.setdefault("holds", {})
-    key = os.path.abspath(path)
+    key = os.path.realpath(path)            # a symlinked parent and its own path are the same lock
     if held := holds.get(key):              # re-entered within a thread, on these files: a read inside a write is fine
         if exclusive and held[0] != "write":
             raise RuntimeError("a change to the memory files can't begin while they are only being read")
@@ -141,8 +141,15 @@ class Fact:
 
     @property
     def key(self) -> tuple[str, str]:
-        """What makes two lines one fact (a copy left by a pin that stopped half way): its id and text."""
-        return self.id, _normal(self.text)
+        """What makes two lines one fact (a copy left by a pin that stopped half way): its id and its text
+        exactly as written (hashed): `wifi: !@#` and `wifi: $%^` under one copied id are two facts."""
+        return self.id, hashlib.sha256(self.text.encode()).hexdigest()
+
+    @property
+    def handle(self) -> str:
+        """The fact alone, for when another has its id (a copied line): its id, a dot, and a hash of its
+        file and text. Store.find takes it."""
+        return f"{self.id}.{hashlib.sha256(f'{self.file}\n{self.text}'.encode()).hexdigest()[:8]}"
 
     @property
     def pinned(self) -> bool:
@@ -211,7 +218,7 @@ def slug(name: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
     if not s:
         raise ValueError("a name is needed (the person or project)")
-    return s[:60]
+    return s[:SLUG_MAX]
 
 
 def where_file(where: str, name: str = "") -> str:
@@ -304,6 +311,8 @@ class Store:
         """Facts by id, or else those whose text has all of the words (secrets by name only)."""
         what = what.strip()
         pool = self.facts() + (self.facts([SECRETS]) if secrets else [])
+        if "." in what and (handled := [f for f in pool if f.handle == what.lower()]):
+            return handled
         exact = [f for f in pool if f.id == what.lower()]
         if exact:
             return exact
@@ -463,7 +472,7 @@ class Store:
     def _new_id(self) -> str:
         taken = {f.id for f in self.facts(inactive=True) + self.facts([SECRETS], inactive=True)}
         while True:
-            new = _random.token_hex(3)
+            new = _random.token_hex(6)          # 48 bits, as wide as an id taken from the text
             if new not in taken:
                 return new
 

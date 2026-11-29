@@ -88,20 +88,13 @@ def _configured() -> bool:
         return _read[1]
     import tomlkit
     try:
-        doc = tomlkit.parse(path.read_text())
+        doc = tomlkit.parse(path.read_text()).unwrap()
     except (OSError, UnicodeDecodeError, ValueError, tomlkit.exceptions.TOMLKitError) as e:
         _warn(f"{path} can't be read ({type(e).__name__})")
-        on = False
-    else:
-        try:
-            value = settings._lookup(doc, "memory.enabled")
-        except KeyError:
-            on = True               # not set: the default
-        else:
-            on = settings._plain(value)
-            if not isinstance(on, bool):        # "yes", 1: not a TOML true or false
-                _warn(f"memory.enabled in {path} isn't true or false")
-                on = False
+        doc = None
+    on, problem = settings.memory_on(doc)
+    if problem and doc is not None:
+        _warn(f"{path}: {problem}")
     _read = (key, on)
     return on
 
@@ -147,10 +140,24 @@ def _bump() -> int:
 
 
 def _anything() -> bool:
-    """Is there a memory folder, or a file next to it (memory.lock, memory.gen, memory.tombstones)?"""
+    """Is there any memory: a file in the memory folder, or memory.gen or memory.tombstones next to it?
+    memory.lock alone isn't (a brain started with memory on makes it, before anything is saved)."""
     from .guard import TOMBSTONES
-    from .store import LOCKFILE, beside
-    return ROOT.exists() or any(beside(ROOT, s).exists() for s in (LOCKFILE, GEN, TOMBSTONES))
+    from .store import beside
+    return open_store().has_anything() or any(beside(ROOT, s).exists() for s in (GEN, TOMBSTONES))
+
+
+def _none_after_off() -> bool:
+    """memory.enabled was just saved as false: is there still no memory, with none on its way? A memory
+    tool already let in (it found memory on) holds the files' lock: this waits for it, and looks again.
+    No memory.lock: no tool is in, and one let in from now on finds memory off."""
+    from .store import LOCKFILE, beside, writing
+    if _anything():
+        return False
+    if not beside(ROOT, LOCKFILE).exists():
+        return True
+    with writing(ROOT):
+        return not _anything()
 
 
 def state() -> tuple[bool, int]:
@@ -183,7 +190,8 @@ def switch(on: bool) -> bool:
     """Turn memory on or off for every process: the generation moved on, after any memory tool still
     running, then memory.enabled in config.toml (if it says otherwise). False if config.toml can't be
     saved (it says what it said; the generation has moved on, which only starts brains again). Turning it
-    off when there is no memory at all (no folder, nothing next to it) changes config.toml alone."""
+    off when there is no memory at all (no fact, no memory.gen or memory.tombstones) changes config.toml
+    alone, unless a first fact turns up meanwhile (_none_after_off)."""
     global _state
     from ..settings import save
     from .store import writing
@@ -191,9 +199,11 @@ def switch(on: bool) -> bool:
         if not on and not _anything():
             if _configured() and not save({"memory.enabled": False}):
                 return False
-            if _state is not None:
-                _state = False
-            return True
+            if _none_after_off():
+                if _state is not None:
+                    _state = False
+                return True
+            # A first fact was saved meanwhile (another process): the generation moves on, as below.
         with writing(ROOT):
             _bump()
             if _configured() != on and not save({"memory.enabled": on}):
@@ -209,7 +219,7 @@ def changed() -> tuple[bool, int]:
     OSError if memory.gen can't be written."""
     from .store import writing
     with LOCK:
-        if not enabled() and not _anything():
+        if not enabled() and _none_after_off():
             return False, 0
         with writing(ROOT):
             gen = _bump()
