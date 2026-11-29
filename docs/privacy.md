@@ -58,12 +58,18 @@ prompt, and a secret is saved exactly as given (spaces, quotes and all). Past ex
 passwords, PINs, keys, codes or tokens are left out of the index. Nothing that holds a secret's value,
 whatever its case, is indexed, searched, put in the prompt or said back when a fact is saved: not a past
 exchange, not a fact (copied into `core.md`, say) and not a file's name (a project named after a
-password). Values are compared as words, runs of letters and digits with anything else a boundary, so
-`entry=739`, `739/740` and `sticker=purple-otter-42` hold 739 and purple-otter-42; a value of six
-characters or more is also found inside a longer word. That includes the values of secrets since forgotten
-or changed: each value saved (one written into `secrets.md` by hand too, before any change to the files,
-a search or a wipe) is kept as a salted SHA-256 hash of its words in `memory.tombstones`, next to the
-memory folder (mode 0600), so the conversation where you said an old password stays out of search. The
+password). A secret saved now is found as it is anywhere, inside a longer word too, whatever its length
+(`!@#`, `739` in `7390`); as words, runs of letters and digits with anything else a boundary, so
+`entry=739`, `739/740` and `sticker=purple-otter-42` hold 739 and purple-otter-42; and in its file-name
+form (`Café Door` is `caf-door`). That includes the values of secrets since forgotten or changed: each
+value saved (one written into `secrets.md` by hand too, before any change to the files, a search or a
+wipe) is kept as salted SHA-256 hashes, of its words and of the value as it is, in `memory.tombstones`,
+next to the memory folder (mode 0600), so the conversation where you said an old password stays out of
+search.
+
+**Limitation:** a forgotten or changed secret is found again only as whole words or whole pieces (with up
+to two characters more on either end, such as punctuation): inside a longer word, `xxxpurple-otter-42xxx`,
+it isn't, since a hash can't be looked for inside a word. While the secret is saved, it is. The
 arguments of memory tools, their errors and what `memory_secret` returns are not written to `daemon.log`,
 `auren chat` doesn't show a secret's arguments, and `history.jsonl` records only the tools' names.
 
@@ -72,7 +78,10 @@ arguments of memory tools, their errors and what `memory_secret` returns are not
 those two files, even though memory keeps it out of search and the prompt.
 
 - **Off:** say "turn off your memory" (or `auren memory off`, or `memory.enabled = false`). Nothing is read
-  or written in the memory folder, and the prompt and tools are what they were without memory. The files
+  or written in the memory folder or next to it, and the prompt and tools are what they were without
+  memory; with no memory saved yet, turning it off writes `config.toml` alone. A `config.toml` that can't
+  be read, isn't valid TOML, or has a `memory.enabled` that isn't `true` or `false` is memory off too,
+  until it's fixed (logged once). The files
   stay; "turn your memory back on" uses them again. Either way Claude restarts with a fresh conversation,
   after the answer in progress and before anything asked after it. The switch holds for every Auren
   process: an `auren chat` already open, or the daemon after `memory.enabled` was changed by hand, starts
@@ -81,7 +90,8 @@ those two files, even though memory keeps it out of search and the prompt.
 - **Wipe:** say "wipe your memory". Auren asks first, at every approval level, and only your "yes" as the
   next thing you say deletes the `~/.local/state/auren/memory/` folder (the index too); anything else
   cancels it. It keeps `memory.tombstones` (so old secrets stay out of search) and does not delete
-  `history.jsonl`. You can also delete the folder
+  `history.jsonl`. A wipe you confirm while memory is off may write `memory.lock`, `memory.gen` and
+  `memory.tombstones` (the hashes of secrets written into `secrets.md` by hand) next to the folder. You can also delete the folder
   yourself, or edit or delete any of its files; the index follows the files.
 
 History and daemon/job logs have **no automatic expiry or rotation**. The panel reads recent history

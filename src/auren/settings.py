@@ -527,10 +527,14 @@ def set_value(path: str, raw: str) -> Any:
 # --- auren config ----------------------------------------------------------------------------------
 
 def _tell_daemon() -> str:
+    """The daemon's reply to reload: it applies the file at once, or after the answer in progress (and says
+    so: it doesn't wait for it). "" if no daemon is running."""
     from .ctl import send
 
-    try:                    # memory turned on or off is switched before the daemon answers (after its answer)
-        return send("reload", timeout=120)
+    try:
+        return send("reload", timeout=30)
+    except TimeoutError:
+        return "Auren didn't answer: it reads the file again when it restarts, or at the next reload"
     except OSError:
         return ""
 

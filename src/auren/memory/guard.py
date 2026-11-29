@@ -17,7 +17,7 @@ held an old password stay out of search. The file is a first line `salt <hex>`, 
 the hash of the whole value as it is, n pieces between spaces. A text's runs of n words, and its runs of n
 pieces (each with up to two characters taken off either end: "!@#." and "`!@#`" hold !@#), are hashed and
 looked for. So any value, one with no letter or digit in it too, stays out once it's gone, but only as
-words or as whole pieces: a forgotten purple-otter-42 inside a longer word (xxpurple-otter-42xx) is not
+words or as whole pieces: a forgotten purple-otter-42 inside a longer word (xxxpurple-otter-42xxx) is not
 found, as a hash can't be looked for inside a word.
 """
 

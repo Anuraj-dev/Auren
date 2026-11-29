@@ -40,6 +40,8 @@ class _Quiet(daemon.Daemon):
         self.profile = None
         self.vocab = []
         self.refreshed = 0
+        self.busy = daemon.Busy(self._between)
+        self._waiting_for_busy = set()
 
     def _refresh_state(self):
         self.refreshed += 1

@@ -59,10 +59,17 @@ def _switch(cmd: str) -> int:
     except OSError:
         reply = ""
     if reply and not reply.startswith("unknown command"):
-        print(reply)
-        return 1 if reply.startswith("I couldn't") else 0
+        failed = reply.startswith(("I couldn't", "error"))
+        print(reply, file=sys.stderr if failed else sys.stdout)
+        return 1 if failed else 0
     from ..settings import CONFIG_FILE
-    if not memory.switch(cmd == "on"):
+    try:
+        done = memory.switch(cmd == "on")
+    except OSError as e:
+        print(f"memory couldn't be switched: {memory.GEN.lstrip('.')} can't be written ({type(e).__name__})",
+              file=sys.stderr)
+        return 1
+    if not done:
         print(f"{CONFIG_FILE} has a mistake in it: fix it first (auren config edit)", file=sys.stderr)
         return 1
     print(f"memory {cmd} (used when Auren starts)")

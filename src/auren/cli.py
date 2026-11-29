@@ -40,13 +40,18 @@ def _short(value, n: int = 160) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
+_HIDDEN = ("memory_secret", "memory_save", "memory_forget", "memory_pin")
+
+
 def _call_shown(name: str, args) -> str:
-    """A tool call's arguments as the chat shows them: a secret's never (memory_secret's name, or what
-    memory_save keeps in secrets)."""
+    """A tool call's arguments as the chat shows them. A memory tool's that can hold a secret's value are
+    never shown: memory_secret's, and those of every save, forget and pin (a name or a fact can hold one,
+    and the guard only filters what comes back)."""
     name = str(name)
-    if name.endswith("memory_secret") or (name.endswith("memory_save") and isinstance(args, dict)
-                                          and str(args.get("where", "")).strip().lower() == "secrets"):
+    if name.endswith("memory_secret"):
         return "(a secret: not shown)"
+    if name.endswith(_HIDDEN):
+        return "(not shown)"
     return _short(args, 120)
 
 
@@ -78,7 +83,7 @@ def _follow_memory(brain, seen: tuple[bool, int]) -> tuple[bool, int]:
     it starts again, as the daemon's does, since its prompt and tools are fixed when it starts."""
     from . import memory
     now = memory.state()
-    if now != seen:
+    if now[0] != seen[0] or (now[0] and now[1] != seen[1]):
         if hasattr(brain, "forget"):
             brain.forget()
         else:                               # the backup brain alone (--backup) starts fresh each request
@@ -285,9 +290,10 @@ def main() -> None:
                       claude_model=a.model or s["brain.claude_model"], codex_model=s["brain.codex_model"],
                       codex_effort=s["brain.codex_effort"], think=not a.no_think)
     seen = memory.state()                           # what the brain starts with: memory on or off
+    runtime.set_memory(session, seen)               # its prompt, core and memory tools go by it
     try:
         if a.cmd == "ask":
-            runtime.new_turn(session, said=" ".join(a.text))
+            runtime.new_turn(session, said=" ".join(a.text), memory=seen)
             handle(brain, " ".join(a.text), lambda t: runtime.replied(session, t))
         else:
             print(f"{DIM}auren chat: type a request (Ctrl-D to quit){END}")
@@ -298,7 +304,7 @@ def main() -> None:
                     break
                 if text:
                     seen = _follow_memory(brain, seen)
-                    runtime.new_turn(session, said=text)
+                    runtime.new_turn(session, said=text, memory=seen)
                     handle(brain, text, lambda t: runtime.replied(session, t))
     finally:
         brain.stop()

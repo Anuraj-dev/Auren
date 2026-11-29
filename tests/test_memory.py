@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -368,7 +369,7 @@ def test_a_secret_forgotten_or_changed_stays_out_of_search(st):
     buried = st.tombstones_file.read_text()
     assert "purple" not in buried and "heron" not in buried and mode(st.tombstones_file) == 0o600
     lines = buried.splitlines()
-    assert lines[0].startswith("salt ") and sorted(line.split()[1] for line in lines[1:]) == ["3", "3"]
+    assert lines[0].startswith("salt ") and sorted(line.split()[1] for line in lines[1:]) == ["3", "3", "=1", "=1"]
 
 
 def test_a_secret_written_by_hand_is_buried_too(st):
@@ -380,31 +381,106 @@ def test_a_secret_written_by_hand_is_buried_too(st):
     assert memory.open_index().search("bank falcon") == []
 
 
-def test_a_short_secret_matches_only_whole_words(st):
+def test_a_short_secret_matches_inside_words_while_its_saved(st):
+    """A secret now saved is found anywhere, inside a longer word too; once forgotten, only its hash is
+    kept, which is found as whole words."""
     st.save("739", "secrets", "door")
     history((1.0, "bus 739 is late", "Sorry.", []), (2.0, "bus 7390 is late", "Sorry.", []),
-            (3.0, "the bus was (739).", "Sorry.", []))
-    assert [h.text for h in memory.open_index().search("bus late was")] == ["You said: bus 7390 is late\nAuren: Sorry."]
+            (3.0, "the bus was (739).", "Sorry.", []), (4.0, "bus 739000 is late", "Sorry.", []))
+    assert memory.open_index().search("bus late was") == []
     with sqlite3.connect(memory.ROOT / index.NAME) as db:           # not indexed, not only not returned
-        assert [r[0] for r in db.execute("SELECT body FROM docs WHERE kind = 'exchange'")] == [
-            "You said: bus 7390 is late\nAuren: Sorry."]
-    st.remove(st.secret("door"))
-    assert [h.text for h in memory.open_index().search("bus late was")] == ["You said: bus 7390 is late\nAuren: Sorry."]
+        assert [r[0] for r in db.execute("SELECT body FROM docs WHERE kind = 'exchange'")] == []
+    st.remove(st.secret("door"))           # buried: a piece with up to two characters more on it stays out
+    assert [h.text for h in memory.open_index().search("bus late was")] == ["You said: bus 739000 is late\nAuren: Sorry."]
 
 
 def test_the_guard():
     g = guard.Guard(["739", "hunter-two", "correct horse"])
-    assert g.holds("code: 739!") and g.holds("it's \"739\".") and not g.holds("7390") and not g.holds("17 39")
+    assert g.holds("code: 739!") and g.holds("it's \"739\".") and g.holds("7390") and not g.holds("17 39")
     assert g.holds("xxhunter-twoxx") and g.holds("Correct   HORSE") and g.holds("a correct  horse b")
     assert g.holds(named("projects/hunter-two.md")) and g.holds(named("people/sam-739.md"))
-    assert not g.holds(named("people/sam-7390.md")) and g.holds(named("projects/correct-horse.md"))
-    assert g.holds("entry=739") and g.holds("739/740") and g.holds("a_739_b") and not g.holds("a739")
+    assert g.holds(named("people/sam-7390.md")) and g.holds(named("projects/correct-horse.md"))
+    assert g.holds("entry=739") and g.holds("739/740") and g.holds("a_739_b") and g.holds("a739")
     buried = guard.Guard([], b"salt", {1: {guard.digest(b"salt", ("739",))},
                                        2: {guard.digest(b"salt", ("a", "b"))}})
     assert buried and buried.holds("door 739.") and buried.holds("x a b y") and not buried.holds("7390 ab")
     assert buried.holds("entry=739") and buried.holds("739/740") and buried.holds("x a-b y")
     assert buried.holds(named("people/739.md")) and not guard.Guard()
     assert named("core.md") == "" and named("people/purple-otter.md") == "purple-otter"
+
+
+def test_a_secret_with_no_letter_or_digit_is_guarded_and_buried(st):
+    st.save("!@#", "secrets", "alarm")
+    g = st.guard()
+    assert g.holds("the sticker is !@#") and g.holds("x!@#y") and not g.holds("the sticker is !@")
+    st.remove(st.secret("alarm"))
+    buried = st.guard()
+    assert buried.holds("the sticker is !@#.") and buried.holds("it was `!@#`") and not buried.holds("!@")
+    assert "!@#" not in st.tombstones_file.read_text()
+
+
+def test_a_secret_is_found_in_its_file_name_form(st):
+    """"Café Door" is caf-door as a file's name (store.slug)."""
+    st.save("Café Door", "secrets", "gate")
+    assert st.guard().holds(named("projects/caf-door.md"))
+    st.remove(st.secret("gate"))
+    assert st.guard().holds(named("projects/caf-door.md")) and st.guard().holds("the café door one")
+
+
+def test_a_forgotten_secret_inside_a_longer_word_is_a_known_gap(st):
+    """Documented in docs/privacy.md: a hash can't be looked for inside a word."""
+    st.save("purple-otter-42", "secrets", "wifi")
+    assert st.guard().holds("xxxpurple-otter-42xxx")
+    st.remove(st.secret("wifi"))
+    assert st.guard().holds("it was purple-otter-42.") and st.guard().holds("xxpurple-otter-42xx")
+    assert not st.guard().holds("xxxpurple-otter-42xxx")
+
+
+def test_an_old_tombstones_file_in_the_folder_is_never_read(st):
+    st.save("Likes tea")
+    old = memory.ROOT / ".tombstones"
+    old.write_text("salt 00\n" + guard.digest(bytes.fromhex("00"), ("tea",)) + " 1\n")
+    assert not st.guard().holds("tea") and st.tombstones_file != old
+    assert st.tombstones_file.parent == memory.ROOT.parent
+
+
+def test_the_index_on_disk_holds_no_secret(st):
+    st.save("purple-otter-42", "secrets", "wifi")
+    st.save("Wifi is purple-otter-42", "prefs")
+    st.save("Likes tea")
+    history((1.0, "the router says purple-otter-42", "Noted.", []), (2.0, "tea please", "Sure.", []))
+    assert memory.open_index().search("tea wifi router purple otter")
+    with sqlite3.connect(memory.ROOT / index.NAME) as db:
+        rows = [" ".join(map(str, r)) for t in ("docs", "meta") for r in db.execute(f"SELECT * FROM {t}")]
+    assert rows and not any("purple" in r.lower() or "prefs" in r for r in rows if "Likes tea" not in r)
+    assert not any("otter" in r.lower() for r in rows)
+
+
+def test_implicit_ids_are_48_bits(st):
+    memory.ROOT.mkdir(mode=0o700)
+    (memory.ROOT / "prefs.md").write_text("- Likes tea\n")
+    f = st.facts(["prefs.md"])[0]
+    assert len(f.id) == 12 and int(f.id, 16) >= 0
+
+
+def test_an_id_copied_by_hand_asks_which_one(st):
+    memory.ROOT.mkdir(mode=0o700)
+    (memory.ROOT / "prefs.md").write_text("- Likes tea <!-- id=aaaaaa -->\n- Likes coffee <!-- id=aaaaaa -->\n")
+    for tool in ("memory_forget", "memory_pin"):
+        out = call(tool, what="aaaaaa")
+        assert out.startswith("several match") and "Likes tea" in out and "Likes coffee" in out
+    assert sorted(f.text for f in st.facts(["prefs.md"])) == ["Likes coffee", "Likes tea"]
+    assert not any("pinned" in f.fields for f in st.facts(["prefs.md"]))
+
+
+def test_two_secrets_with_the_same_id_are_both_guarded(st):
+    memory.ROOT.mkdir(mode=0o700)
+    (memory.ROOT / SECRETS).write_text("# Secrets\n\n- wifi: blue-falcon-9 <!-- id=bbbbbb -->\n"
+                                       "- bank: green-heron-7 <!-- id=bbbbbb -->\n")
+    g = st.guard()
+    assert g.holds("it was blue-falcon-9") and g.holds("it was green-heron-7")
+    assert call("memory_forget", what="bbbbbb").startswith("several match")
+    assert st.guard().holds("green-heron-7") and st.guard().holds("blue-falcon-9")
 
 
 def test_a_fact_that_holds_a_secret_is_never_shown(st):
@@ -677,12 +753,18 @@ def test_a_pin_that_cant_write_the_core_keeps_the_fact(st, monkeypatch):
 
 
 SAVER = """
-import sys
+import sys, time
 from pathlib import Path
 from auren.memory.store import Store
 st = Store(Path(sys.argv[1]))
+gate, tag = Path(sys.argv[3]), sys.argv[2]
+(gate / tag).touch()
+while len(list(gate.iterdir())) < 2:            # both are ready: they save at the same time
+    time.sleep(0.001)
+start = time.monotonic()
 for i in range(40):
-    st.save(f"Fact {sys.argv[2]} number {i}", "prefs")
+    st.save(f"Fact {tag} number {i}", "prefs")
+print(start, time.monotonic())
 """
 
 
@@ -692,8 +774,14 @@ def test_two_processes_saving_at_once_keep_every_fact(st):
     here = memory.ROOT.parent
     env = {**os.environ, "XDG_STATE_HOME": str(here / "s"), "XDG_CONFIG_HOME": str(here / "c"),
            "XDG_CACHE_HOME": str(here / "k")}           # it only writes the folder it's given; just in case
-    procs = [subprocess.Popen([sys.executable, "-c", SAVER, str(memory.ROOT), tag], env=env) for tag in "ab"]
-    assert [p.wait(timeout=120) for p in procs] == [0, 0]
+    gate = here / "gate"
+    gate.mkdir()
+    procs = [subprocess.Popen([sys.executable, "-c", SAVER, str(memory.ROOT), tag, str(gate)], env=env,
+                              stdout=subprocess.PIPE, text=True) for tag in "ab"]
+    times = [tuple(map(float, p.communicate(timeout=120)[0].split())) for p in procs]
+    assert [p.returncode for p in procs] == [0, 0]
+    (a0, a1), (b0, b1) = times
+    assert a0 < b1 and b0 < a1                          # they did overlap
     assert len(st.facts(["prefs.md"])) == 80
 
 
@@ -734,6 +822,7 @@ class _Harness(daemon.Daemon):
         self._request = ""
         self.state = "idle"
         self.level = types.SimpleNamespace(set=lambda v: None)
+        self._waiting_for_busy = set()
 
     async def say(self, text):
         self.said.append(text)
@@ -762,7 +851,7 @@ async def settle():
 def run(tmp_path, *said, level="ask"):
     async def go():
         d = _Harness(tmp_path)
-        d.busy = asyncio.Lock()
+        d.busy = daemon.Busy(d._between)
         d.loop = asyncio.get_running_loop()
         d.tools.set_level(level)
         for s in said:
@@ -776,7 +865,7 @@ def session(tmp_path, steps, level="ask"):
     """steps(d): an async function that talks to the daemon as it likes (nothing is drained between)."""
     async def go():
         d = _Harness(tmp_path)
-        d.busy = asyncio.Lock()
+        d.busy = daemon.Busy(d._between)
         d.loop = asyncio.get_running_loop()
         d.tools.set_level(level)
         await steps(d)
@@ -829,12 +918,17 @@ def test_a_request_waiting_behind_the_switch_is_answered_after_all_of_it(tmp_pat
 
 
 def test_a_switch_that_cant_be_saved_changes_nothing(tmp_path):
+    """A mistake in config.toml is memory off (fail closed); turning it on can't be saved."""
+    settings.CONFIG_FILE.write_text("this is = = not toml\n")
+
     async def steps(d):
-        settings.CONFIG_FILE.write_text("this is = = not toml\n")
+        await d.respond("turn on your memory", source="voice")
         await d.respond("turn off your memory", source="voice")
     d = session(tmp_path, steps)
-    assert d.said == ["I couldn't turn my memory off: my settings file has a mistake in it (auren config edit)."]
-    assert memory.enabled() and d.settings["memory.enabled"] is True and d.brain.forgot == 0
+    assert d.said == ["I couldn't turn my memory on: my settings file has a mistake in it (auren config edit).",
+                      "My memory is already off."]
+    assert not memory.enabled() and d.brain.forgot == 0
+    assert settings.CONFIG_FILE.read_text() == "this is = = not toml\n"
 
 
 def test_the_switch_from_the_socket(tmp_path):
@@ -972,11 +1066,26 @@ def test_a_request_waiting_behind_the_wipe_sees_it_done(tmp_path, st):
                                          "\n\n<memory>\n- Nothing saved yet.\n</memory>")]
 
 
-def test_a_wipe_while_memory_is_off_needs_no_fresh_start(tmp_path, st):
+def test_a_wipe_while_memory_is_off_starts_claude_again_too(tmp_path, st):
+    """Whatever the brain was started with (memory switched off by hand, no reload, so it may still hold
+    the old core), the next request finds one that never saw what was wiped."""
     st.save("Name is Sam")
     settings.set_value("memory.enabled", "false")
     d = run(tmp_path, "wipe your memory", "yes")
-    assert d.said == [ASK_WIPE, WIPED] and remembered() == [] and d.brain.forgot == 0
+    assert d.said == [ASK_WIPE, WIPED] and remembered() == [] and d.brain.forgot == 1
+
+
+def test_a_wipe_after_memory_was_switched_off_elsewhere_resets_the_brain(tmp_path, st):
+    st.save("Name is Sam")
+
+    async def steps(d):
+        await d.respond("hello", source="voice")                        # started with memory on
+        d._memory_seen = (False, 0)                                     # as if an off edit was followed
+        settings.set_value("memory.enabled", "false")
+        await d.respond("wipe your memory", source="voice")
+        await d.respond("yes", source="voice")
+    d = session(tmp_path, steps)
+    assert d.said[-2:] == [ASK_WIPE, WIPED] and d.brain.events[-1] == "forget"
 
 
 def test_nothing_to_wipe(tmp_path):
@@ -1037,10 +1146,12 @@ def test_auren_memory_asks_the_daemon(capsys, monkeypatch, reply, code, out):
     monkeypatch.setattr(ctl, "send", lambda line, timeout=30: sent.append((line, timeout)) or reply)
     monkeypatch.setattr(settings, "set_value", lambda *a: pytest.fail("the daemon saves it"))
     assert memory_cli.main(["off"]) == code
-    assert sent == [("memory off", memory_cli.SWITCH_WAIT)] and out in capsys.readouterr().out
+    shown = capsys.readouterr()
+    assert sent == [("memory off", memory_cli.SWITCH_WAIT)] and out in (shown.err if code else shown.out)
 
 
-def test_auren_memory_when_the_daemon_is_busy_or_old(capsys, monkeypatch):
+def test_auren_memory_when_the_daemon_is_busy_or_old(capsys, monkeypatch, st):
+    st.save("Likes tea")
     def busy(line, timeout=30):
         raise TimeoutError
     monkeypatch.setattr(ctl, "send", busy)
@@ -1094,8 +1205,11 @@ def test_a_chat_follows_the_setting_before_each_message(monkeypatch, capsys, st)
 def test_the_chat_never_shows_a_secret_it_saves_or_reads():
     from auren import cli
     assert cli._call_shown("memory_secret", {"name": "router"}) == "(a secret: not shown)"
-    assert cli._call_shown("mcp__auren__memory_save", {"text": "hunter22", "where": " Secrets"}) == "(a secret: not shown)"
-    assert "Likes tea" in cli._call_shown("memory_save", {"text": "Likes tea", "where": "prefs"})
+    for name, args in (("mcp__auren__memory_save", {"text": "hunter22", "where": " Secrets"}),
+                       ("memory_save", {"text": "Wifi is hunter22", "where": "prefs"}),   # the brain's mistake
+                       ("memory_forget", {"id": "hunter22"}), ("mcp__auren__memory_pin", {"id": "hunter22"})):
+        assert "hunter22" not in cli._call_shown(name, args)
+    assert "tea" in cli._call_shown("memory_search", {"words": "tea"})
 
 
 def test_the_new_settings():
@@ -1180,6 +1294,59 @@ def test_search_and_the_core_read_the_guard_under_the_files_lock(st, monkeypatch
     assert _Probe.flock_free() and "Likes tea" not in (memory.ROOT / "core.md").read_text()
 
 
+def test_a_wipe_after_the_turn_took_its_state_is_a_change(st):
+    """The state is taken once, when the turn begins: a wipe (or switch) after that, before a memory tool
+    runs, makes every memory tool of that turn do nothing."""
+    st.save("Name is Sam")
+    runtime = Runtime(Path("/nonexistent/tools.sock"))
+    seen = memory.state()
+    runtime.new_turn("s", memory=seen)
+    memory.wipe()
+    assert runtime.call("s", "memory_save", {"text": "Likes tea"}) == [memory.CHANGED]
+    assert runtime.call("s", "memory_search", {"words": "sam"}) == [memory.CHANGED]
+    assert remembered() == [] and prompt.memory_block(seen) == ""        # the old core isn't sent either
+
+
+def test_the_prompt_and_the_tools_go_by_the_sessions_state(st):
+    """Not by config.toml as it is when the prompt is built: the brain started with memory off keeps it
+    off for the whole turn, and the other way round."""
+    from auren import brain as brain_module
+    st.save("Name is Sam")
+    runtime = Runtime(Path("/nonexistent/tools.sock"))
+    runtime.set_memory("s", (False, 0))
+    state = brain_module._memory_of(runtime, "s")
+    assert state == (False, 0) and prompt.memory(state) == "" and prompt.memory_block(state) == ""
+    assert not set(runtime.offered("s")) & memory.TOOLS and memory.TOOLS <= set(runtime.offered("other"))
+    runtime.new_turn("s")                                               # the state stays what it was
+    assert runtime.call("s", "memory_search", {"words": "sam"}) == [memory.OFF]
+    on = memory.state()
+    runtime.set_memory("s", on)
+    settings.set_value("memory.enabled", "false")
+    assert prompt.memory(on) == prompt.MEMORY and memory.TOOLS <= set(runtime.offered("s"))
+    assert runtime.call("s", "memory_search", {"words": "sam"}) == [memory.OFF]      # but nothing runs
+    assert brain_module._memory_of(types.SimpleNamespace(), "s") is None             # a runtime without it
+
+
+def test_a_stop_while_the_memory_state_is_read_sticks(tmp_path, monkeypatch, st):
+    """The turn is counted and "thinking" shown before the memory state is read (in a thread): a Stop
+    pressed meanwhile isn't undone by the turn starting after it."""
+    real = memory.state
+    seen = []
+
+    def state():
+        seen.append((d_box[0].shown[-1][0], d_box[0].tools._session(daemon.SESSION).turn))
+        d_box[0].tools.cancel(daemon.SESSION)
+        return real()
+    d_box = []
+
+    async def steps(d):
+        d_box.append(d)
+        monkeypatch.setattr(memory, "state", state)
+        await d.respond("what's my name", source="voice")
+    d = session(tmp_path, steps)
+    assert seen == [("thinking", 1)] and d.tools.cancelled(daemon.SESSION)
+
+
 def test_memory_turned_off_in_config_toml_is_off_for_the_next_call(st):
     st.save("Likes tea", "prefs")
     assert "Likes tea" in call("memory_search", words="tea")
@@ -1217,7 +1384,8 @@ def test_another_process_switching_memory_reaches_a_call_already_made(st, monkey
     monkeypatch.setattr(tools, "_Call", late)
     assert call("memory_save", text="Likes tea") == reply
     assert remembered() == []
-    assert memory.enabled() is (ons[-1] == "on") and memory.generation() == len(ons)
+    # Off with no memory at all writes config.toml alone: the generation moves on only once there's some.
+    assert memory.enabled() is (ons[-1] == "on") and memory.generation() == len(ons) - 1
 
 
 def test_the_daemon_follows_memory_switched_or_wiped_elsewhere(tmp_path, st):
@@ -1240,56 +1408,179 @@ def test_the_daemon_follows_memory_switched_or_wiped_elsewhere(tmp_path, st):
                               ("ask", "and after", True, True, "\n\n<memory>\n- Nothing saved yet.\n</memory>")]
 
 
-def test_memory_off_creates_nothing_in_the_memory_folder(tmp_path):
-    assert memory.switch(False)
+def _beside_it():
+    return {p.name for p in memory.ROOT.parent.iterdir() if p.name.startswith(memory.ROOT.name)}
+
+
+def test_memory_off_creates_nothing_in_the_memory_folder_or_next_to_it(tmp_path, monkeypatch):
+    """Off from the start (config.toml says so, nothing made before): a daemon starting, its answers, its
+    switch, the tools, a reload, and `auren chat`'s check make no file at all."""
+    from auren import cli
+    settings.CONFIG_FILE.write_text("[memory]\nenabled = false\n")
+    monkeypatch.setattr(daemon, "vocabulary", lambda profile: [])
     for tool, args in (("memory_search", {"words": "tea"}), ("memory_save", {"text": "Likes tea"}),
                        ("memory_secret", {"name": "router"})):
         assert call(tool, **args) == memory.OFF
-    d = run(tmp_path, "what's my name", "turn off your memory")
-    assert d.said[-1] == "My memory is already off."
-    assert not memory.ROOT.exists() and not memory.has_anything()
-    beside_it = {p.name for p in memory.ROOT.parent.iterdir() if p.name.startswith(memory.ROOT.name)}
-    assert beside_it <= {"memory.lock", "memory.gen"}
-
-
-def test_a_mistake_in_config_toml_keeps_the_last_value(monkeypatch):
-    settings.set_value("memory.enabled", "false")
-    assert not memory.enabled()
-    settings.CONFIG_FILE.write_text("memory = = broken\n")             # being edited
-    assert not memory.enabled() and not memory.state()[0]
-    settings.CONFIG_FILE.write_text("[memory]\nenabled = true\n")
-    assert memory.enabled()
-    monkeypatch.setattr(memory, "_read", None)
-    settings.CONFIG_FILE.write_text("memory = = broken\n")             # never read well: the default
-    assert memory.enabled()
-
-
-def test_a_reload_that_turns_memory_off_answers_after_the_switch(tmp_path, monkeypatch, st):
-    """`auren config set memory.enabled false`: the reload's reply comes once the switch is done (after
-    the answer in progress), so nothing asked after it is answered with memory on."""
-    st.save("Name is Sam")
-    monkeypatch.setattr(daemon, "vocabulary", lambda profile: [])
-    order = []
 
     async def steps(d):
-        real = d._switch_memory
+        await d.respond("what's my name", source="voice")
+        await d.respond("turn off your memory", source="voice")
+        await d.respond("wipe your memory", source="voice")
+        await d.command("memory off")
+        await d.command("reload")
+    d = session(tmp_path, steps)
+    assert d.said[1:] == ["My memory is already off.", "There's nothing in my memory to wipe."]
+    assert cli._follow_memory(_ChatBrain(), memory.state()) == (False, 0)
+    assert memory.switch(False) and memory.changed() == (False, 0) and memory.state() == (False, 0)
+    assert "<memory>" not in prompt.user_message("hi", "Time: 10:00")
+    assert not memory.ROOT.exists() and not memory.has_anything() and _beside_it() == set()
 
-        def switch(on):
-            order.append(("switched", on))
-            return real(on)
-        d._switch_memory = switch
+
+def test_a_mistake_in_config_toml_is_memory_off(caplog):
+    """Fail closed: a file being edited, or an `enabled` that isn't true or false, is off (warned once)."""
+    assert memory.enabled()
+    settings.CONFIG_FILE.write_text("memory = = broken\n")
+    with caplog.at_level("WARNING"):
+        assert not memory.enabled() and not memory.state()[0] and not memory.enabled()
+    assert len([r for r in caplog.records if "memory is off" in r.getMessage()]) == 1
+    settings.CONFIG_FILE.write_text("[memory]\nenabled = true\n")
+    assert memory.enabled()
+    settings.CONFIG_FILE.write_text('[memory]\nenabled = "yes"\n')
+    assert not memory.enabled()
+    settings.CONFIG_FILE.unlink()
+    assert memory.enabled()                                             # no file: the default
+
+
+def test_a_config_toml_that_cant_be_read_is_memory_off(monkeypatch):
+    settings.CONFIG_FILE.write_text("[memory]\nenabled = true\n")
+    assert memory.enabled()
+    real = Path.stat
+
+    def stat(self, *a, **k):
+        if self == settings.CONFIG_FILE:
+            raise PermissionError("no")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "stat", stat)
+    assert not memory.enabled()
+
+
+def test_an_edit_of_the_same_size_and_mtime_is_read_again():
+    """The cache is keyed on ctime too: an edit that keeps the size and puts the mtime back is seen."""
+    settings.CONFIG_FILE.write_text("[memory]\nenabled = true \n")
+    assert memory.enabled()
+    was = settings.CONFIG_FILE.stat()
+    time.sleep(0.02)
+    settings.CONFIG_FILE.write_text("[memory]\nenabled = false\n")
+    os.utime(settings.CONFIG_FILE, ns=(was.st_atime_ns, was.st_mtime_ns))
+    now = settings.CONFIG_FILE.stat()
+    assert (now.st_size, now.st_mtime_ns, now.st_ino) == (was.st_size, was.st_mtime_ns, was.st_ino)
+    assert not memory.enabled()
+
+
+def test_a_corrupt_generation_is_a_change(st):
+    st.save("Likes tea")
+    on, gen = memory.state()
+    memory._gen_file().write_text("garbage")
+    assert memory.generation() is None
+    runtime = Runtime(Path("/nonexistent/tools.sock"))
+    runtime.new_turn("s", memory=(True, gen))
+    assert runtime.call("s", "memory_search", {"words": "tea"}) == [memory.CHANGED]
+    again = memory.state()                                              # written anew
+    assert again[0] and memory.generation() == again[1] and again[1] != gen
+
+
+def test_a_switch_whose_generation_cant_be_written_leaves_config_as_it_was(st, monkeypatch):
+    st.save("Likes tea")
+    before = settings.CONFIG_FILE.read_text() if settings.CONFIG_FILE.exists() else None
+
+    def fail():
+        raise PermissionError("read-only")
+    monkeypatch.setattr(memory, "_bump", fail)
+    with pytest.raises(OSError):
+        memory.switch(False)
+    assert (settings.CONFIG_FILE.read_text() if settings.CONFIG_FILE.exists() else None) == before
+    assert memory.enabled()
+
+
+def test_auren_memory_exits_non_zero_on_an_error_from_the_daemon(capsys, monkeypatch):
+    monkeypatch.setattr(ctl, "send", lambda line, timeout=30: "error: I couldn't turn my memory off (OSError).")
+    assert memory_cli.main(["off"]) == 1 and "error" in capsys.readouterr().err
+
+
+def test_auren_memory_with_no_daemon_exits_non_zero_if_the_generation_cant_be_written(capsys, monkeypatch, st):
+    st.save("Likes tea")
+    monkeypatch.setattr(ctl, "send", _no_daemon)
+
+    def fail():
+        raise PermissionError("read-only")
+    monkeypatch.setattr(memory, "_bump", fail)
+    assert memory_cli.main(["off"]) == 1 and "can't be written" in capsys.readouterr().err
+    assert memory.enabled()
+
+
+def test_a_reload_while_an_answer_goes_is_applied_before_the_next_request(tmp_path, monkeypatch, st):
+    """`auren config set memory.enabled false` (perhaps run by the brain, in the answer holding the lock):
+    the reload says it's left for after the answer without waiting for it (no deadlock), and it's applied
+    before any request waiting for the lock, so nothing asked after it is answered with memory on."""
+    st.save("Name is Sam")
+    monkeypatch.setattr(daemon, "vocabulary", lambda profile: [])
+
+    async def steps(d):
         await d.busy.acquire()                                          # an answer is going
         settings.set_value("memory.enabled", "false")
-        reload = asyncio.create_task(d.command("reload"))
-        for _ in range(50):
+        reply = await asyncio.wait_for(d.command("reload"), 5)
+        assert reply == d.LATER and memory.enabled() is False
+        asked = asyncio.create_task(d.respond("what's my name", source="voice"))
+        for _ in range(20):
             await asyncio.sleep(0)
-        assert not reload.done() and order == []                        # it waits for the answer
+        assert not asked.done() and d.brain.events == []
         d.busy.release()
-        order.append(await reload)
-        await d.respond("what's my name", source="voice")
+        await asked
     d = session(tmp_path, steps)
-    assert order == [("switched", False), "Auren picked it up"]
     assert d.brain.events == ["forget", ("ask", "what's my name", False, False, "")] and d.said == ["ok"]
+    assert d._later == ()
+
+
+def test_a_reload_left_for_later_is_applied_with_no_request_waiting(tmp_path, monkeypatch, st):
+    monkeypatch.setattr(daemon, "vocabulary", lambda profile: [])
+
+    async def steps(d):
+        await d.busy.acquire()
+        settings.set_value("memory.enabled", "false")
+        assert await d.command("reload") == d.LATER
+        d.busy.release()
+        await asyncio.gather(*d._waiting_for_busy)
+        assert d.settings["memory.enabled"] is False and d._later == ()
+    d = session(tmp_path, steps)
+    assert d.brain.events == ["forget"]
+
+
+def test_two_reloads_while_busy_apply_the_file_as_it_is_then(tmp_path, monkeypatch, st):
+    """The reload reads config.toml when it's applied: a newer edit isn't reverted by an older one."""
+    monkeypatch.setattr(daemon, "vocabulary", lambda profile: [])
+
+    async def steps(d):
+        await d.busy.acquire()
+        settings.set_value("memory.enabled", "false")
+        assert await d.command("reload") == d.LATER
+        settings.set_value("memory.enabled", "true")
+        assert await d.command("reload") == d.LATER
+        assert d._later == ("reload",)                                  # one is enough
+        d.busy.release()
+        await asyncio.gather(*d._waiting_for_busy)
+        assert d.settings["memory.enabled"] is True and memory.enabled() is True
+    session(tmp_path, steps)
+
+
+def test_the_memory_switch_from_the_socket_while_busy_is_left_for_later(tmp_path, st):
+    async def steps(d):
+        await d.busy.acquire()
+        reply = await asyncio.wait_for(d.command("memory off"), 5)
+        assert reply == "Memory turns off after the current answer." and memory.enabled() is True
+        d.busy.release()
+        await asyncio.gather(*d._waiting_for_busy)
+        assert memory.enabled() is False
+    session(tmp_path, steps)
 
 
 _HAND = "# Secrets\n\n- bank: blue-falcon-9\n"
@@ -1386,3 +1677,34 @@ def test_a_folder_with_only_the_index_is_wiped_too(tmp_path):
     assert memory.has_anything() and memory.open_store().count() == 0
     d = run(tmp_path, "wipe your memory", "yes")
     assert d.said == [ASK_WIPE, WIPED] and not memory.ROOT.exists()
+
+
+@pytest.mark.parametrize("answer, shown", [
+    (lambda line, timeout=30: daemon.Daemon.LATER, daemon.Daemon.LATER),
+    (lambda line, timeout=30: (_ for _ in ()).throw(TimeoutError()), "Auren didn't answer"),
+])
+def test_auren_config_set_says_what_the_daemon_did(capsys, monkeypatch, answer, shown):
+    """A reload left for after the answer is said as such, not as "used when Auren starts"; the reply
+    doesn't wait for the answer in progress."""
+    sent = []
+    monkeypatch.setattr(ctl, "send", lambda line, timeout=30: sent.append(timeout) or answer(line, timeout))
+    assert settings.main(["set", "memory.enabled", "false"]) == 0
+    out = capsys.readouterr().out
+    assert shown in out and "used when Auren starts" not in out and sent == [30]
+
+
+def test_two_reloads_at_once_are_applied_one_after_the_other(tmp_path, monkeypatch, st):
+    monkeypatch.setattr(daemon, "vocabulary", lambda profile: [])
+    st.save("Likes tea")
+
+    async def steps(d):
+        settings.set_value("memory.enabled", "false")
+        replies = await asyncio.gather(d.command("reload"), d.command("reload"))
+        await asyncio.gather(*d._waiting_for_busy)
+        assert sorted(replies) == sorted(["Auren picked it up", d.LATER])
+        gen = memory.generation()
+        settings.set_value("memory.enabled", "true")                    # off to on by hand: a switch too
+        assert await d.command("reload") == "Auren picked it up"
+        assert memory.generation() == gen + 1 and d._memory_seen == memory.state()
+    d = session(tmp_path, steps)
+    assert d.brain.events == ["forget", "forget"] and d.settings["memory.enabled"] is True

@@ -24,8 +24,8 @@ def picked(store: Store, budget: int = BUDGET, gen: int | None = None) -> list[F
     from .. import memory
     if not memory.enabled():
         return None
-    if not store.root.is_dir():
-        return []                   # nothing saved: no lock, nothing made
+    if not store.root.is_dir():     # nothing saved (or wiped since `gen`): no lock, nothing made
+        return [] if gen is None or memory.generation() == gen else None
     with reading(store.root):
         if not memory.enabled() or (gen is not None and memory.generation() != gen):
             return None

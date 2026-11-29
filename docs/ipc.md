@@ -73,7 +73,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `ask <text>` | A typed request through the same pipeline |
 | `say <text>` | Speak a sentence |
 | `forget` | Fresh conversation |
-| `memory on\|off` | Turn memory on or off (`memory.enabled`), after the answer in progress: writes `config.toml`, restarts Claude, clears the Codex backup. Replies what Auren would say (`auren memory on\|off` sends it) |
+| `memory on\|off` | Turn memory on or off (`memory.enabled`): writes `config.toml`, restarts Claude, clears the Codex backup. Replies what Auren would say (`auren memory on\|off` sends it). With an answer in progress (perhaps the one that ran it) it doesn't wait: it replies `Memory turns on\|off after the current answer.` and is done before any request waiting for it. A reply starting `error` or `I couldn't` is a failure |
 | `voice on\|off\|toggle` | Spoken replies |
 | `voice-name <name> [sample]` | Voice: `Everly`, `Juniper`, `Hugh` or `Trevor`, any case (says the sample when idle). The same setting as a phone's `voice.set` |
 | `tts speed X volume X pause X` / `tts reset` | Voice tuning |
@@ -85,7 +85,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `autosend on\|off\|toggle` / `autosend after N` | Send by itself when you stop talking, and after how many seconds (1 to 15; saved in `config.toml`) |
 | `yes` / `no` | Answer the question(s) it is waiting on (the bubble's and the panel's buttons send these; bind them to keys if you like). The reply says how many were approved or dropped, or that nothing is waiting |
 | `status` | JSON: state, brain, mode, effort, voice, safety |
-| `reload` | Re-read `config.toml` and the vocabulary and apply what changed (`auren config` and `auren vocab` send it). A change to `memory.enabled` is switched before it replies, after the answer in progress |
+| `reload` | Re-read `config.toml` and the vocabulary and apply what changed (`auren config` and `auren vocab` send it). With no answer in progress it is applied before it replies (`no changes`, `Auren picked it up`, `Auren picked up the new words`); with one, it replies `Auren picks it up after the current answer` at once and is applied, with the file as it is then, before any request waiting. Any change to `memory.enabled` is a switch (Claude restarts); `error: memory couldn't be switched (...)` if `memory.gen` can't be written |
 | `permissions` / `permissions microphone\|accessibility\|screen` / `permissions status` | macOS only: ask for all the permissions, or one, or just report them, as JSON with `program` (Auren.app, or the Python macOS asks about without it), `talk_keys` (the key listener is running), `keys_waiting` (it starts by itself once Accessibility is allowed), `waiting` (allowed, as a new process sees it, but this one can use it only from its next start), `restarting` (what the daemon restarts itself for once it's idle, exiting with 75 so its launch agent starts it again) and `restart` (what that restart was already tried for and didn't turn on: the user's Restart). The setup window, `auren doctor` and `auren permissions` send it |
 | `quit` | Stop the daemon |
 

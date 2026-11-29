@@ -98,9 +98,8 @@ def _configured() -> bool:
         except KeyError:
             on = True               # not set: the default
         else:
-            try:
-                on = settings._boolean(settings._plain(value))
-            except ValueError:
+            on = settings._plain(value)
+            if not isinstance(on, bool):        # "yes", 1: not a TOML true or false
                 _warn(f"memory.enabled in {path} isn't true or false")
                 on = False
     _read = (key, on)
