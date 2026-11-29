@@ -3,8 +3,11 @@
 The index (index.sqlite in the memory folder) is only a cache of the files. Before each search it is
 brought up to date: the facts are indexed again whenever a file's mtime or size changed, and the new
 lines at the end of history.jsonl are added (all of it again if the file was replaced or got shorter).
-A corrupt index is deleted and built again; one that is only busy (another search is writing it) is
-waited for, then the search fails, and the index is kept.
+A corrupt index is deleted and built again, holding the files' lock alone (no other search reads it
+meanwhile); one that is only busy (another search is writing it) is waited for, then the search fails, and
+the index is kept. Its record of the files it has read keeps their names hashed. A search holds the files' lock shared
+(store.reading) from reading the secrets to filtering what it found, so a secret saved meanwhile, in this
+process or another, waits for it, and the next search knows it.
 
 secrets.md is never indexed. Past exchanges that mention passwords, PINs, keys, codes or tokens, or that
 fetched a secret, are left out too, and the rest is redacted. Nothing that holds the value of a secret,
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import hashlib
 import json
 import logging
 import re
@@ -22,12 +26,12 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
-from .guard import TOMBSTONES, Guard
-from .store import SECRETS, Fact, Store
+from .guard import Guard
+from .store import SECRETS, Fact, Store, named, reading, writing
 
 log = logging.getLogger(__name__)
 
-VERSION = "2"
+VERSION = "3"                                   # 3: secure delete
 NAME = "index.sqlite"
 BUSY = 10_000           # ms a search waits for another that is writing the index
 
@@ -130,19 +134,30 @@ class Index:
         if not q:
             return []
         self.store.bury_secrets()               # a secret written by hand stays out after it's removed
-        guard = self.store.guard()
-        for attempt in (1, 2):
+        try:
+            with reading(self.store.root):
+                return self._search(q, facts, exchanges)
+        except sqlite3.DatabaseError as e:
+            if not corrupt(e):
+                raise
+        # Built again holding the files' lock alone: another search can't be reading (or building) it meanwhile.
+        with writing(self.store.root):
             try:
-                with contextlib.closing(self._open()) as db:
-                    self._sync(db, guard)
-                    hits = self._query(db, q, "fact", facts) + self._query(db, q, "exchange", exchanges)
-                break
+                return self._search(q, facts, exchanges)     # built again by another search while this waited
             except sqlite3.DatabaseError as e:
-                if attempt == 2 or not corrupt(e):
+                if not corrupt(e):
                     raise
                 log.warning("memory index unreadable (%s): building it again", e)
-                self.drop()
-        return [h for h in hits if not guard.holds_fact(h.text, h.file)]
+            self.drop()
+            return self._search(q, facts, exchanges)
+
+    def _search(self, q: str, facts: int, exchanges: int) -> list[Hit]:
+        """The search, the files' lock held: the guard, the index brought up to date, and what it found."""
+        guard = self.store.guard()
+        with contextlib.closing(self._open()) as db:
+            self._sync(db, guard)
+            hits = self._query(db, q, "fact", facts) + self._query(db, q, "exchange", exchanges)
+        return [h for h in hits if not guard.holds(h.text, named(h.file))]
 
     def drop(self) -> None:
         for suffix in ("", "-journal", "-wal", "-shm"):
@@ -160,14 +175,19 @@ class Index:
             if new:
                 self.path.chmod(0o600)
             db.execute(f"PRAGMA busy_timeout = {BUSY}")
+            db.execute("PRAGMA secure_delete = ON")      # what is deleted (a secret found later) is overwritten
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
             db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5("
                        "body, kind UNINDEXED, ref UNINDEXED, at UNINDEXED, shown UNINDEXED, tokenize='porter unicode61')")
             if self._meta(db, "version") != VERSION:
+                # FTS5 takes deleted rows out of its index at once too, not at a later merge. An index from
+                # before that (or before secure_delete) is emptied and rebuilt: VACUUM drops the old pages.
+                db.execute("INSERT INTO docs (docs, rank) VALUES ('secure-delete', 1)")
                 db.execute("DELETE FROM docs")
                 db.execute("DELETE FROM meta")
                 self._set(db, "version", VERSION)
                 db.commit()
+                db.execute("VACUUM")
         except BaseException:
             db.close()
             raise
@@ -183,11 +203,11 @@ class Index:
         db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
 
     def _secrets_signature(self) -> str:
-        """Only when secrets.md or .tombstones changed, not what is in them (the index never holds them)."""
+        """Only when secrets.md or the tombstones changed, not what is in them (the index never holds them)."""
         out = []
-        for name in (SECRETS, TOMBSTONES):
+        for path in (self.store.root / SECRETS, self.store.tombstones_file):
             try:
-                st = (self.store.root / name).stat()
+                st = path.stat()
             except OSError:
                 out.append("-")
                 continue
@@ -206,12 +226,13 @@ class Index:
         # Write-locked from the first read: two searches at once (tools run in threads, `auren memory` in
         # another process) would otherwise both read the same history offset and add its lines twice.
         db.execute("BEGIN IMMEDIATE")
-        sig = self._signature() + "\n" + self._secrets_signature()
+        # Hashed: the files' names (a person's, a project's) aren't kept in the index as they are.
+        sig = hashlib.sha256((self._signature() + "\n" + self._secrets_signature()).encode()).hexdigest()
         if self._meta(db, "files") != sig:              # a secret saved: facts are read again without it
             db.execute("DELETE FROM docs WHERE kind = 'fact'")
             db.executemany("INSERT INTO docs (body, kind, ref, at, shown) VALUES (?, 'fact', ?, '', ?)",
                            [(fact_body(f), f"{f.file}#{f.id}", f.text) for f in self.store.facts()
-                            if not guard.holds_fact(f.text, f.file)])
+                            if not guard.holds(f.text, named(f.file))])
             self._set(db, "files", sig)
         secrets = self._secrets_signature()
         if self._meta(db, "secrets") != secrets:        # and past exchanges too

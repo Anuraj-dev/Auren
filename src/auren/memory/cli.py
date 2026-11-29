@@ -2,7 +2,7 @@
 
   auren memory status     # on or off, how many files, the core's size
   auren memory on | off   # memory.enabled in config.toml: the daemon switches, after the answer in progress
-                          # (Claude starts again); an `auren chat` already open keeps what it started with
+                          # (Claude starts again); an open `auren chat` starts again before its next answer
   auren memory show       # core.md as it is
   auren memory path       # the memory folder
 """
@@ -39,16 +39,15 @@ def main(args: list[str]) -> int:
     print(f"memory: {state}")
     print(f"folder: {memory.ROOT}")
     print(f"files: {st.count()}")
-    print(f"core: about {tokens(render(st))} of {BUDGET} tokens")
+    print(f"core: about {tokens(render(st) or '')} of {BUDGET} tokens")
     return 0
 
 
 def _switch(cmd: str) -> int:
-    """The daemon does it, as one step (daemon.set_memory); without a daemon, config.toml is changed for
-    when it starts."""
+    """The daemon does it, as one step (daemon.set_memory); without a daemon, here (memory.switch): for when
+    it starts, and for an open `auren chat`, which follows it."""
     from .. import config, memory
     from ..ctl import send
-    from ..settings import set_value
     if config.MAC:
         print(memory.UNAVAILABLE, file=sys.stderr)
         return 1
@@ -60,12 +59,18 @@ def _switch(cmd: str) -> int:
     except OSError:
         reply = ""
     if reply and not reply.startswith("unknown command"):
-        print(reply)
-        return 1 if reply.startswith("I couldn't") else 0
+        failed = reply.startswith(("I couldn't", "error"))
+        print(reply, file=sys.stderr if failed else sys.stdout)
+        return 1 if failed else 0
+    from ..settings import CONFIG_FILE
     try:
-        set_value("memory.enabled", "true" if cmd == "on" else "false")
-    except ValueError as e:
-        print(e, file=sys.stderr)
+        done = memory.switch(cmd == "on")
+    except OSError as e:
+        print(f"memory couldn't be switched: {memory.GEN.lstrip('.')} can't be written ({type(e).__name__})",
+              file=sys.stderr)
+        return 1
+    if not done:
+        print(f"{CONFIG_FILE} has a mistake in it: fix it first (auren config edit)", file=sys.stderr)
         return 1
     print(f"memory {cmd} (used when Auren starts)")
     return 0
