@@ -1,11 +1,14 @@
 """Memory off (memory.enabled = false, and always on macOS) is Auren as it was before memory: the same system
-prompt byte for byte, the same tools in the same order, and nothing read or written in the memory folder.
+prompt and per-request message byte for byte, the same tools in the same order with the same docs, and nothing
+read or written in the memory folder.
 
-How this is checked without a copy of the old code: the prompt is built from parts, and memory adds exactly
-one part (prompt.memory()), so the prompt with memory off must equal the parts that were there before
-joined the same way, and the prompt with memory on must be that same text with only the memory block put in.
-The memory tools are registered after every other tool, so leaving them out gives the old list in its old
-order; and each one, called anyway, must answer that memory is off without touching a file."""
+The expected text is a snapshot taken from the code before memory (fixtures/memory_off/before_memory.json,
+written by generate.py next to it), not built from today's code: a change to the old rules, a tool's place or
+its docs while memory is off fails here."""
+
+import json
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -14,27 +17,16 @@ from auren.brain import prompt
 from auren.memory import store as store_module
 from auren.tools import Runtime
 
-STATIC = "# Static context\n\nThe machine: a test box."
+sys.path.insert(0, str(Path(__file__).parent / "fixtures/memory_off"))
+import generate  # noqa: E402
 
-
-@pytest.fixture
-def parts(tmp_path, monkeypatch):
-    """The user's own instructions and a routine, so every part of the prompt is there."""
-    (tmp_path / "instructions.md").write_text("Call me captain.\n")
-    (tmp_path / "routines").mkdir()
-    (tmp_path / "routines/morning.md").write_text("# Morning\n\nOpen the calendar.\n")
-    monkeypatch.setattr(prompt, "INSTRUCTIONS", tmp_path / "instructions.md")
-    monkeypatch.setattr(prompt, "ROUTINES_DIR", tmp_path / "routines")
+BEFORE = json.loads((Path(__file__).parent / "fixtures/memory_off/before_memory.json").read_text())
+linux = pytest.mark.skipif(sys.platform == "darwin", reason="the snapshot is of the Linux rules")
 
 
 def off():
     settings.CONFIG_FILE.write_text("[memory]\nenabled = false\n")
     assert not memory.enabled()
-
-
-def before_memory(active=None) -> str:
-    """The system prompt as it was built before memory."""
-    return "\n\n".join(x for x in (prompt.rules(active), STATIC, prompt.user_instructions(), prompt.routines()) if x)
 
 
 def saved_facts():
@@ -44,44 +36,69 @@ def saved_facts():
     st.save("hunter22", "secrets", "router")
 
 
-@pytest.mark.parametrize("active", [None, {"herdr", "browser"}])
-def test_the_prompt_is_what_it_was_before_memory(parts, active):
+def now() -> dict:
+    return generate.build(prompt, tools)
+
+
+@linux
+def test_the_prompt_and_message_are_what_they_were_before_memory():
     saved_facts()                                  # even with things saved: off means none of it is used
     off()
-    got = prompt.system_prompt(STATIC, active)
-    assert got == before_memory(active)
-    for word in ("Memory", "memory_", "Sam", "Zen", "hunter22"):
-        assert word not in got.replace("Call me captain", "")
+    got = now()
+    assert got["system_prompt"] == BEFORE["system_prompt"]
+    assert got["user_message"] == BEFORE["user_message"]
+    for text in [*got["system_prompt"].values(), *got["user_message"].values()]:
+        for word in ("Memory", "memory_", "<memory>", "Sam", "Zen", "hunter22"):
+            assert word not in text
 
 
-def test_on_adds_only_the_memory_block(parts):
+@linux
+def test_switched_off_in_this_process_is_the_same_too():
     saved_facts()
-    on = prompt.system_prompt(STATIC)
-    block = prompt.memory()
-    assert block.startswith("# Memory") and "- Name is Sam" in block and "hunter22" not in block
-    assert on.replace(block + "\n\n", "", 1) == before_memory()
-    off()
-    assert prompt.system_prompt(STATIC) == before_memory()
+    assert "<memory>" in now()["user_message"]["ask|False"]
+    memory.set_enabled(False)                      # what the daemon does (config.toml still says on)
+    got = now()
+    assert got["system_prompt"] == BEFORE["system_prompt"] and got["user_message"] == BEFORE["user_message"]
 
 
-def test_macos_is_off_whatever_the_setting(parts, monkeypatch):
-    monkeypatch.setattr(config, "MAC", True)
-    assert not memory.enabled()
-    assert prompt.system_prompt(STATIC) == before_memory()
-    assert not any(n in memory.TOOLS for n in Runtime(config.TOOLS_SOCKET).offered())
+@linux
+def test_on_adds_only_the_memory_rules_and_the_memory_block():
+    saved_facts()
+    got = now()
+    for key, before in BEFORE["system_prompt"].items():
+        assert got["system_prompt"][key].replace(prompt.MEMORY + "\n\n", "", 1) == before
+        assert "Sam" not in got["system_prompt"][key]          # the core isn't in the system prompt
+    block = prompt.memory_block()
+    assert block == "\n\n<memory>\n- Name is Sam\n</memory>"   # prefs and secrets aren't in it
+    for key, before in BEFORE["user_message"].items():
+        assert got["user_message"][key] == before.replace("</snapshot>", "</snapshot>" + block, 1)
 
 
-def test_the_tools_are_the_ones_before_memory_in_the_same_order(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "SOCKET", str(tmp_path / "no-daemon.sock"))   # never the running daemon's
-    names = list(tools.TOOLS)
+@linux
+def test_the_tools_are_the_ones_before_memory_in_the_same_order_with_the_same_docs(tmp_path, monkeypatch):
+    got = now()["tools"]
+    assert [t for t in got if t[0] not in memory.TOOLS] == BEFORE["tools"]
+    names = [t[0] for t in got]
     first = min(names.index(n) for n in memory.TOOLS)
     assert set(names[first:]) == memory.TOOLS     # registered last: the others keep their places
+    monkeypatch.setattr(server, "SOCKET", str(tmp_path / "no-daemon.sock"))   # never the running daemon's
     rt = Runtime(tmp_path / "tools.sock")
     with_memory = rt.offered()
     assert memory.TOOLS <= set(with_memory)
     off()
     assert rt.offered() == [n for n in with_memory if n not in memory.TOOLS]
     assert server.offered() == [n for n in tools.TOOLS if n not in memory.TOOLS]   # no daemon: its own list
+
+
+@linux
+def test_macos_is_off_whatever_the_setting(monkeypatch):
+    saved_facts()
+    monkeypatch.setattr(config, "MAC", True)
+    memory.set_enabled(True)
+    assert not memory.enabled()
+    got = now()
+    assert got["system_prompt"] == BEFORE["system_prompt"] and got["user_message"] == BEFORE["user_message"]
+    assert not any(n in memory.TOOLS for n in Runtime(config.TOOLS_SOCKET).offered())
 
 
 @pytest.mark.parametrize("name,args", [
@@ -95,21 +112,20 @@ def test_a_memory_tool_called_anyway_does_nothing(tmp_path, name, args):
     assert not memory.ROOT.exists()
 
 
-def test_nothing_is_created_and_no_index_is_built(tmp_path, parts, monkeypatch):
+def test_nothing_is_created_and_no_index_is_built(tmp_path, monkeypatch):
     off()
     writes = []
     monkeypatch.setattr(store_module.Store, "write", lambda self, page: writes.append(page))
-    prompt.system_prompt(STATIC)
+    now()
     rt = Runtime(tmp_path / "tools.sock")
     rt.offered()
     for name in memory.TOOLS:
         rt.call("daemon", name, {"words": "x"} if name == "memory_search" else
                 {"name": "x"} if name == "memory_secret" else {"text": "x"} if name == "memory_save" else {"what": "x"})
     assert not writes and not memory.ROOT.exists()
-    assert not (memory.ROOT / "index.sqlite").exists()
 
 
-def test_with_memory_on_and_nothing_saved_no_folder_is_made_either(parts):
+def test_with_memory_on_and_nothing_saved_no_folder_is_made_either():
     assert memory.enabled()
-    assert "- Nothing saved yet." in prompt.system_prompt(STATIC)
+    assert "<memory>\n- Nothing saved yet.\n</memory>" in prompt.user_message("hi", "Time: 10:00")
     assert not memory.ROOT.exists()                # reading the core doesn't create the folder

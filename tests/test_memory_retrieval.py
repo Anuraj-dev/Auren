@@ -59,6 +59,10 @@ def index(tmp_path, monkeypatch):
     history = root / "history.jsonl"
     monkeypatch.setattr(memory, "ROOT", root)
     monkeypatch.setattr(memory, "HISTORY_FILE", history)
+    # Made here, not in the fixture folder: the repository ignores files called secrets*.
+    st = memory.open_store()
+    st.save("correct-horse-battery", "secrets", "router")
+    st.save("purple-otter-42", "secrets", "wifi")
     return memory.open_index()
 
 

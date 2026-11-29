@@ -96,8 +96,7 @@ def routines() -> str:
 
 MEMORY = """# Memory
 
-What you know about the user from earlier conversations:
-{core}
+Each message carries, in <memory> tags, what you know about the user from earlier conversations, as it is now: when it says something other than an earlier message did, it is right.
 
 - Before saying you don't know something about the user (their people, preferences, projects, what you talked about before), look it up with memory_search, rewording once if nothing comes back.
 - When the user says to remember something, save it with memory_save right away and just say "Got it." "Forget that" is memory_forget; "always keep in mind ..." is memory_pin.
@@ -105,12 +104,19 @@ What you know about the user from earlier conversations:
 
 
 def memory() -> str:
-    """The core and the memory rules, or nothing at all when memory is off."""
+    """The memory rules, or nothing at all when memory is off. The core itself goes with each message
+    (memory_block): a warm Claude keeps its system prompt, and the core changes between messages."""
+    from .. import memory as mem
+    return MEMORY if mem.enabled() else ""
+
+
+def memory_block() -> str:
+    """The core, as it is now, for the next message; nothing at all when memory is off."""
     from .. import memory as mem
     if not mem.enabled():
         return ""
     from ..memory import core
-    return MEMORY.format(core=core.render(mem.open_store()) or "- Nothing saved yet.")
+    return f"\n\n<memory>\n{core.render(mem.open_store()) or '- Nothing saved yet.'}\n</memory>"
 
 
 def system_prompt(static_context: str, active: set[str] | None = None) -> str:
@@ -135,4 +141,4 @@ def user_message(transcript: str, live_context: str, pending: str = "", level: s
     waiting = (f"\n\n<awaiting_confirmation>\nYou asked the user about these; if this message is their yes, "
                f"call confirm_action with the tokens:\n{pending}\n</awaiting_confirmation>") if pending else ""
     approvals = f"\n\n<approvals>\n{APPROVALS[level]}\n</approvals>" if level in APPROVALS else ""
-    return f"<snapshot>\n{live_context}\n</snapshot>{waiting}{approvals}\n\nTranscript: {transcript}"
+    return f"<snapshot>\n{live_context}\n</snapshot>{memory_block()}{waiting}{approvals}\n\nTranscript: {transcript}"

@@ -63,4 +63,5 @@ def _own_memory(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("state")
     monkeypatch.setattr(memory, "ROOT", d / "memory")
     monkeypatch.setattr(memory, "HISTORY_FILE", d / "history.jsonl")
+    monkeypatch.setattr(memory, "_state", None)       # config.toml decides, until a test (or a Daemon) sets it
     return d

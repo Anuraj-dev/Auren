@@ -1,7 +1,8 @@
 """The core: what is always in the prompt, read from core.md and kept within a token budget.
 
 Pinned facts come first, then the others, most recently used or saved first, until the budget is
-spent. What doesn't fit stays in core.md and can still be found with memory_search.
+spent. What doesn't fit stays in core.md and can still be found with memory_search. A fact that holds a
+secret's value (copied into core.md by hand, say) is left out.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ def tokens(text: str) -> int:
 
 
 def picked(store: Store, budget: int = BUDGET) -> list[Fact]:
-    facts = store.facts(["core.md"])
+    guard = store.guard()
+    facts = [f for f in store.facts(["core.md"]) if not guard.holds(f.text)]
     pinned = [f for f in facts if f.pinned]
     rest = sorted((f for f in facts if not f.pinned),
                   key=lambda f: f.fields.get("used") or f.fields.get("saved") or "", reverse=True)

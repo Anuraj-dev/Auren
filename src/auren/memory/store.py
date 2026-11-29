@@ -19,17 +19,26 @@ and replaced facts stay in the file, for the record, but aren't searched or put 
 item written by hand without a comment is a fact too: its id comes from its text, and the comment is
 written the next time the store saves that file. Headings and any other lines are kept as they are.
 
-In secrets.md a fact is `- name: value`.
+In secrets.md a fact is `- name: value`. The store writes the value as a JSON string (`- wifi: "a  b"`),
+so that it comes back exactly as it was given: spaces, `<!--` and any character included. A value
+written by hand without the quotes is taken as it is.
 
 Every write goes to a temporary file in the same folder and is renamed over the old one, so a crash
 leaves the old file or the new one, never half of one. Files are mode 0600 in a folder of mode 0700.
+Each read-modify-write holds an flock on `.lock` in the memory folder, so the daemon and `auren ask`
+(another process) don't write over each other's changes.
+
+`.tombstones` keeps a salted hash of every secret value ever saved (guard.py), so that what was said
+about one stays out of search after it is forgotten or changed, and after a wipe.
 """
 
 from __future__ import annotations
 
 import contextlib
 import datetime
+import fcntl
 import hashlib
+import json
 import os
 import re
 import secrets as _random
@@ -39,13 +48,54 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .guard import TOMBSTONES, Guard, digest, name_form, normal
+
 PLACES = ("core", "prefs", "loops", "people", "projects", "secrets")
 NAMED = ("people", "projects")             # one file per person or project
 SECRETS = "secrets.md"
 TITLES = {"core": "Core", "prefs": "Preferences", "loops": "Open loops", "secrets": "Secrets"}
 
 _ITEM = re.compile(r"^(?P<lead>\s*[-*]\s+)(?P<text>.*?)\s*(?:<!--(?P<meta>[^>]*)-->)?\s*$")
+LOCKFILE = ".lock"
 _WRITING = threading.RLock()               # tools run in threads: one change to the files at a time
+_depth = 0                                 # how deep this process is in writing() (held with _WRITING)
+
+
+@contextlib.contextmanager
+def writing(root: Path):
+    """One change to the memory files at a time, across threads (_WRITING) and processes (an flock on
+    root/.lock). Re-entrant within a thread."""
+    global _depth
+    with _WRITING:
+        if _depth:
+            _depth += 1
+            try:
+                yield
+            finally:
+                _depth -= 1
+            return
+        from ..config import _private
+        while True:
+            _private(root)
+            fd = os.open(root / LOCKFILE, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                try:                        # the folder was removed by hand while this waited: take the new one
+                    same = os.fstat(fd).st_ino == os.stat(root / LOCKFILE).st_ino
+                except FileNotFoundError:
+                    same = False
+            except BaseException:
+                os.close(fd)
+                raise
+            if same:
+                break
+            os.close(fd)
+        _depth = 1
+        try:
+            yield
+        finally:
+            _depth = 0
+            os.close(fd)                    # releases the flock
 
 
 def today() -> str:
@@ -79,6 +129,17 @@ class Fact:
     def name(self) -> str:
         """A secret's name (the part before the colon)."""
         return self.text.split(":", 1)[0].strip()
+
+    @property
+    def value(self) -> str:
+        """A secret's value, exactly as it was saved (the part after the colon)."""
+        raw = self.text.split(":", 1)[1].strip() if ":" in self.text else ""
+        if raw.startswith('"'):
+            with contextlib.suppress(ValueError):
+                got = json.loads(raw)
+                if isinstance(got, str):
+                    return got
+        return raw
 
     def line(self) -> str:
         fields = {"id": self.id, **self.fields}
@@ -134,6 +195,26 @@ def where_file(where: str, name: str = "") -> str:
 def one_line(text: str) -> str:
     """A fact's text as it is written: one line, with no comment markers that would hide its id."""
     return " ".join(text.replace("<!--", "").replace("-->", "").split())
+
+
+def encode(value: str) -> str:
+    """A secret's value as it is written: a JSON string on one line, with nothing that ends a comment."""
+    return json.dumps(value, ensure_ascii=True).replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+def _write_text(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:       # mkstemp makes it 0600
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    os.chmod(path, 0o600)
 
 
 def _normal(text: str) -> str:
@@ -201,6 +282,65 @@ class Store:
     def secret_names(self) -> list[str]:
         return [f.name for f in self.facts([SECRETS])]
 
+    def secret_values(self) -> list[str]:
+        return [v for v in (f.value for f in self.facts([SECRETS], inactive=True)) if v.strip()]
+
+    def tombstones(self) -> tuple[bytes, dict[int, set[str]]]:
+        """The salt and the hashes of every secret value saved, by number of words."""
+        try:
+            lines = (self.root / TOMBSTONES).read_text(encoding="utf-8").splitlines()
+        except (FileNotFoundError, UnicodeDecodeError):
+            return b"", {}
+        salt, buried = b"", {}
+        for line in lines:
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "salt":
+                with contextlib.suppress(ValueError):
+                    salt = bytes.fromhex(parts[1])
+            elif len(parts) == 2 and parts[1].isdigit():
+                buried.setdefault(int(parts[1]), set()).add(parts[0])
+        return salt, buried
+
+    def guard(self) -> Guard:
+        """What must never be shown: the secrets' values now, and every one saved before."""
+        salt, buried = self.tombstones()
+        return Guard(self.secret_values(), salt, buried)
+
+    def bury(self, values: list[str]) -> None:
+        """Add these values to .tombstones (those already there are kept once)."""
+        values = [v for v in values if normal(v)]
+        values += [n for v in values if (n := name_form(v)) and n != normal(v)]    # as a file name would have it
+        if not values:
+            return
+        with writing(self.root):
+            salt, buried = self.tombstones()
+            path = self.root / TOMBSTONES
+            try:
+                old = path.read_text(encoding="utf-8").splitlines()
+            except (FileNotFoundError, UnicodeDecodeError):
+                old = []
+            if not salt:
+                salt = os.urandom(16)
+                old = [f"salt {salt.hex()}"]
+            new = []
+            for v in values:
+                h, n = digest(salt, v), len(normal(v).split())
+                if h not in buried.get(n, ()):
+                    buried.setdefault(n, set()).add(h)
+                    new.append(f"{h} {n}")
+            if new or not path.exists():
+                _write_text(path, "".join(line + "\n" for line in old + new))
+
+    def bury_secrets(self) -> None:
+        """Keep a hash of each secret now in secrets.md (one written by hand too)."""
+        values = self.secret_values()
+        if not values:
+            return
+        salt, buried = self.tombstones()
+        if salt and all(digest(salt, v) in buried.get(len(normal(v).split()), ()) for v in values):
+            return
+        self.bury(values)
+
     def count(self) -> int:
         return len(self.files()) + (1 if (self.root / SECRETS).is_file() else 0)
 
@@ -213,32 +353,27 @@ class Store:
         _private(self.root)
         if path.parent != self.root:
             _private(path.parent)
-        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:       # mkstemp makes it 0600
-                f.write(page.text())
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
-        os.chmod(path, 0o600)
+        _write_text(path, page.text())
 
     def save(self, text: str, where: str = "core", name: str = "", pinned: bool = False) -> Fact:
         """Add a fact (the same text already there is kept, not doubled). For a secret, `name` is its name
-        and `text` its value."""
-        text = one_line(text)
-        if not text:
-            raise ValueError("nothing to save")
+        and `text` its value, kept exactly as it is."""
         file = where_file(where, name)
+        value = text
         if file == SECRETS:
+            if not value.strip():
+                raise ValueError("nothing to save")
             name = one_line(name.replace(":", " "))
             if not name:
                 raise ValueError("a secret needs a name (what it's for)")
-            text = f"{name}: {text}"
-        with _WRITING:
+            text = f"{name}: {encode(value)}"
+        else:
+            text = one_line(text)
+            if not text:
+                raise ValueError("nothing to save")
+        with writing(self.root):
+            if file == SECRETS:
+                self.bury([value])
             page = self.read(file)
             if not page.lines:
                 title = TITLES.get(where.strip().lower()) or " ".join(name.split())
@@ -266,7 +401,7 @@ class Store:
 
     def _change(self, fact: Fact, how) -> Fact:
         """Apply `how(page, fact)` to the fact as it is in its file now."""
-        with _WRITING:
+        with writing(self.root):
             page = self.read(fact.file)
             for f in page.facts:
                 if f.id == fact.id:
@@ -278,11 +413,12 @@ class Store:
     def remove(self, fact: Fact) -> None:
         def drop(page: Page, f: Fact) -> None:
             page.lines.remove(f)
-        self._change(fact, drop)
-        self._tidy(fact.file)
+        with writing(self.root):
+            self._change(fact, drop)
+            self._tidy(fact.file)
 
     def _tidy(self, file: str) -> None:
-        """A person's or project's file with no facts left (only its heading) is removed."""
+        """A person's or project's file with no facts left (only its heading) is removed (writing() held)."""
         page = self.read(file)
         if "/" in file and all(isinstance(x, str) and (not x.strip() or x.startswith("#")) for x in page.lines):
             with contextlib.suppress(OSError):
@@ -296,14 +432,17 @@ class Store:
             return self._change(fact, lambda page, f: f.fields.pop("pinned", None))
         if fact.file == "core.md":
             return self._change(fact, lambda page, f: f.fields.update(pinned=""))
-        with _WRITING:
-            self.remove(fact)
+        with writing(self.root):
+            now = next((f for f in self.read(fact.file).facts if f.id == fact.id), None)
+            if now is None:
+                raise ValueError("that memory is gone")
             page = self.read("core.md")
             if not page.lines:
                 page.lines += [f"# {TITLES['core']}", ""]
-            moved = Fact(fact.text, "core.md", {"id": fact.id, **fact.fields, "pinned": ""})
+            moved = Fact(now.text, "core.md", {"id": now.id, **now.fields, "pinned": ""})
             page.lines.append(moved)
-            self.write(page)
+            self.write(page)            # the new copy first: a failed write leaves the old one where it was
+            self.remove(now)
             return moved
 
     def touch(self, facts: list[Fact]) -> None:
@@ -313,7 +452,9 @@ class Store:
         for f in facts:
             if f.fields.get("used") != day:
                 by_file.setdefault(f.file, set()).add(f.id)
-        with _WRITING:
+        if not by_file:
+            return
+        with writing(self.root):
             for file, ids in by_file.items():
                 page = self.read(file)
                 for f in page.facts:
@@ -330,7 +471,7 @@ class Store:
 
     def replace(self, fact: Fact, text: str) -> Fact:
         """A fact that is no longer true: the new one is saved and the old one marked as replaced by it."""
-        with _WRITING:
+        with writing(self.root):
             new = Fact(one_line(text), fact.file, {"id": self._new_id(), "saved": today()})
 
             def swap(page: Page, f: Fact) -> None:
@@ -340,10 +481,20 @@ class Store:
             return new
 
     def wipe(self) -> bool:
-        """Delete the memory folder, index included. True if there was one."""
-        with _WRITING:
-            if not self.root.exists():
-                return False
-            shutil.rmtree(self.root)
-            return True
+        """Delete everything remembered, index included. True if there was anything. .tombstones stays (it
+        holds no value, only hashes): history.jsonl still has what was said, and old secrets in it stay out
+        of search. So does .lock, which others may be waiting on."""
+        if not self.root.is_dir():
+            return False
+        with writing(self.root):
+            found = False
+            for p in list(self.root.iterdir()):
+                if p.name in (TOMBSTONES, LOCKFILE):
+                    continue
+                found = found or p.suffix == ".md" or p.is_dir()
+                if p.is_dir() and not p.is_symlink():
+                    shutil.rmtree(p)
+                else:
+                    p.unlink()
+            return found
 

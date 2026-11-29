@@ -62,6 +62,7 @@ class Tool:
     fn: Callable
     repeatable: bool        # safe to run again if a backup brain starts the request over
     lock: Any = None        # BROWSER or SCREEN: held while it runs
+    sensitive: bool = False  # its result is never logged, not even an error's
 
 
 TOOLS: dict[str, Tool] = {}
@@ -72,9 +73,9 @@ BROWSER = threading.RLock()
 SCREEN = threading.RLock()
 
 
-def tool(repeatable: bool = False, lock: Any = None):
+def tool(repeatable: bool = False, lock: Any = None, sensitive: bool = False):
     def register(fn: Callable) -> Callable:
-        TOOLS[fn.__name__] = Tool(fn, repeatable, lock)
+        TOOLS[fn.__name__] = Tool(fn, repeatable, lock, sensitive)
         return fn
     return register
 
@@ -137,6 +138,7 @@ class _Call:
     session: str
     lock: Any = None                        # the tool's lock, which its confirmation will hold too
     asked: bool = False                     # the tool asked for confirmation instead of acting
+    memory_gen: int = 0                     # memory.generation() when the call came in
 
 
 _call: contextvars.ContextVar[_Call] = contextvars.ContextVar("auren_tool_call")
@@ -281,7 +283,8 @@ class Runtime:
             return [f"error: no tool called {name}"]
         if name in hidden_tools():
             return [f"error: {name} isn't available on this machine (see auren doctor)"]
-        c = _Call(self, sid, t.lock)
+        from . import memory
+        c = _Call(self, sid, t.lock, memory_gen=memory.generation())
         token = _call.set(c)
         try:
             with t.lock or contextlib.nullcontext():
@@ -289,13 +292,17 @@ class Runtime:
         except TypeError as e:
             out = f"error: wrong arguments for {name}: {e}"
         except Exception as e:  # noqa: BLE001 - report, never crash the runtime
-            log.exception("tool %s failed", name)
+            if t.sensitive:                 # the traceback's locals and message can hold the result
+                log.error("tool %s failed: %s", name, type(e).__name__)
+            else:
+                log.exception("tool %s failed", name)
             out = f"error: unexpected {type(e).__name__}: {e}"
         finally:
             _call.reset(token)
         first = out[0] if isinstance(out, list) and out else out
         if isinstance(first, str) and first.startswith("error:"):     # the brain only says "it failed": keep why
-            log.warning("tool %s %s: %s", name, _loggable(args, name), first.splitlines()[0][:300])
+            why = "(not logged: it can hold a secret)" if t.sensitive else first.splitlines()[0][:300]
+            log.warning("tool %s %s: %s", name, _loggable(args, name), why)
         if not t.repeatable and not c.asked:
             s.acted = True
         return out if isinstance(out, list) else [out]
@@ -1414,13 +1421,29 @@ def confirm_action(token: str) -> str:
 # --- memory (memory/, decision 0004): offered only while memory is on --------------------------------
 
 def _memory(run: Callable[[], str]) -> str:
+    """Run a memory tool holding memory.LOCK, which turning memory off and wiping it hold too: a call that
+    was waiting for it when memory went off, or was wiped, does nothing."""
+    import sqlite3
+
     from . import memory
-    if not memory.enabled():
-        return memory.OFF
-    try:
-        return run()
-    except ValueError as e:
-        return f"error: {e}"
+    with memory.LOCK:
+        if not memory.enabled():
+            return memory.OFF
+        c = _call.get(None)
+        if c is not None and c.memory_gen != memory.generation():
+            return memory.CHANGED
+        try:
+            return run()
+        except ValueError as e:
+            return f"error: {e}"
+        except sqlite3.OperationalError as e:       # the index is busy (another search, `auren ask`)
+            log.warning("memory search failed: %s", e)
+            return "error: memory is busy just now: try again in a moment"
+
+
+def _shown(f, guard) -> str:
+    """A fact as a listing shows it: one that holds a secret's value isn't shown."""
+    return "(it holds a secret: not shown)" if guard.holds(f.text) else f.text
 
 
 @tool(repeatable=True)
@@ -1443,7 +1466,7 @@ def memory_search(words: str) -> str:
     return _memory(run)
 
 
-@tool(repeatable=True)
+@tool(repeatable=True, sensitive=True)
 def memory_secret(name: str) -> str:
     """One saved secret (a password, PIN or key) by its name ("router", "wifi"). Only call it when the task
     at hand needs it, never say it aloud, and type a password straight into its field."""
@@ -1454,7 +1477,7 @@ def memory_secret(name: str) -> str:
         if found is None:
             names = st.secret_names()
             return f"no secret called {name!r}" + (f"; saved ones: {', '.join(names)}" if names else "; none are saved")
-        return found.text.split(":", 1)[1].strip()
+        return found.value
     return _memory(run)
 
 
@@ -1479,14 +1502,15 @@ def memory_forget(what: str) -> str:
     def run() -> str:
         from . import memory
         st = memory.open_store()
+        guard = st.guard()
         hits = st.find(what, secrets=True)
         if not hits:
             return "nothing saved matches that"
         if len(hits) > 1:
             return "several match, call again with one id:\n" + "\n".join(
-                f"[{f.id}] secret {f.name!r}" if f.secret else f"[{f.id}] {f.text}" for f in hits[:10])
+                f"[{f.id}] secret {f.name!r}" if f.secret else f"[{f.id}] {_shown(f, guard)}" for f in hits[:10])
         st.remove(hits[0])
-        return f"forgot the secret {hits[0].name!r}" if hits[0].secret else f"forgot: {hits[0].text}"
+        return f"forgot the secret {hits[0].name!r}" if hits[0].secret else f"forgot: {_shown(hits[0], guard)}"
     return _memory(run)
 
 
@@ -1497,9 +1521,11 @@ def memory_pin(what: str, pinned: bool = True) -> str:
     def run() -> str:
         from . import memory
         st = memory.open_store()
+        guard = st.guard()
         hits = st.find(what)
         if len(hits) > 1:
-            return "several match, call again with one id:\n" + "\n".join(f"[{f.id}] {f.text}" for f in hits[:10])
+            return "several match, call again with one id:\n" + "\n".join(
+                f"[{f.id}] {_shown(f, guard)}" for f in hits[:10])
         if not hits:
             if not pinned:
                 return "nothing saved matches that"

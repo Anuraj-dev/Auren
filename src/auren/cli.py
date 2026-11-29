@@ -46,7 +46,8 @@ def handle(brain, text: str, replied=lambda text: None) -> None:
             if ev[0] == "tool":
                 print(f"{DIM}  → {ev[1]}({_short(ev[2], 120)}){END}")
             elif ev[0] == "result":
-                print(f"{DIM}    ← {_short(ev[2])}{END}")
+                shown = "(a secret: not shown)" if str(ev[1]).endswith("memory_secret") else _short(ev[2])
+                print(f"{DIM}    ← {shown}{END}")
             elif ev[0] == "switch":
                 print(f"{RED}  {ev[1]}{END}")
             elif ev[0] == "say":
@@ -251,6 +252,8 @@ def main() -> None:
     from .settings import load
     s = load()
     runtime.set_level(s["safety"])
+    from . import memory
+    memory.set_enabled(s["memory.enabled"])         # as it is now: `auren memory on|off` later is for the daemon
     if a.backup:
         brain = CodexBrain(runtime, session, model=s["brain.codex_model"], effort=s["brain.codex_effort"])
     else:

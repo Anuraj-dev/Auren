@@ -3,10 +3,12 @@
 The index (index.sqlite in the memory folder) is only a cache of the files. Before each search it is
 brought up to date: the facts are indexed again whenever a file's mtime or size changed, and the new
 lines at the end of history.jsonl are added (all of it again if the file was replaced or got shorter).
-A corrupt index is deleted and built again.
+A corrupt index is deleted and built again; one that is only busy (another search is writing it) is
+waited for, then the search fails, and the index is kept.
 
-secrets.md is never indexed. Past exchanges that mention passwords, keys or tokens, or that fetched a
-secret, are left out too, the rest is redacted, and a hit that holds a saved secret's value is dropped.
+secrets.md is never indexed. Past exchanges that mention passwords, PINs, keys, codes or tokens, or that
+fetched a secret, are left out too, and the rest is redacted. Nothing that holds the value of a secret,
+saved now or ever before (guard.py), is indexed or returned: a fact, an exchange, or a file's name.
 """
 
 from __future__ import annotations
@@ -20,12 +22,25 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from .guard import TOMBSTONES, Guard
 from .store import SECRETS, Fact, Store
 
 log = logging.getLogger(__name__)
 
-VERSION = "1"
+VERSION = "2"
 NAME = "index.sqlite"
+BUSY = 10_000           # ms a search waits for another that is writing the index
+
+# What SQLite says of an index that can't be read and is built again; anything else (a lock held too
+# long) is raised, and the index kept.
+_CORRUPT = ("not a database", "malformed", "no such table", "no such column", "has no column")
+
+
+def corrupt(e: sqlite3.DatabaseError) -> bool:
+    text = str(e).lower()
+    if "locked" in text or "busy" in text:
+        return False
+    return any(m in text for m in _CORRUPT)
 
 # Words that say nothing about what is being looked for ("what's my sister's name").
 STOP = frozenset("""a an and any are as at be been but by can did do does for from had has have he her his how i
@@ -33,9 +48,15 @@ if in is it its just me my of on or our she so that the their them then there th
 when where which who whom why will with would you your yours about tell know remember again s t d ll m re ve
 """.split())
 
-# Secrets as people say them, which safety.mentions_secrets (made for paths and commands) misses.
-SPOKEN_SECRETS = re.compile(r"\b(api|access|secret|private|license|licence)\s+keys?\b|\bpass\s?(code|phrase)s?\b"
-                            r"|\bpin\s+(code|number)\b|\bcredentials?\b|\b(2fa|otp|recovery|backup)\s+codes?\b", re.I)
+# Secrets as people say them, which safety.mentions_secrets (made for paths and commands) misses. It errs
+# on the side of leaving an exchange out: "the key to the shed" is not searched either.
+SPOKEN_SECRETS = re.compile(
+    r"\bpins?\b|\bpass\s?(?:word|code|phrase)s?\b|\bcredentials?\b|\bpassw?d\b"
+    r"|\bkeys?\b(?!\s*(?:binds?|binding|board|stroke|press|shortcut|combo|chord))"
+    r"|\b(?:2fa|otp|mfa|recovery|backup|security|verification|auth|authentication|access|login|door|alarm|gate)"
+    r"\s+codes?\b"
+    r"|\bcodes?\b.{0,40}\d|\d.{0,40}\bcodes?\b"
+    r"|\b(?:cvv|cvc|ssn|iban|seed\s+phrase|mnemonic)\b", re.I)
 
 
 @dataclass
@@ -65,15 +86,19 @@ def query(words: str) -> str:
     return " OR ".join(f'"{t}"' for t in seen)
 
 
+def place(file: str) -> str:
+    """A file's name as words: "people/sam-lee.md" is "people sam lee"."""
+    return Path(file).with_suffix("").as_posix().replace("/", " ").replace("-", " ")
+
+
 def fact_body(f: Fact) -> str:
     """What a fact is found by: its text, and the name of its file (a person's or project's name)."""
-    place = Path(f.file).with_suffix("").as_posix().replace("/", " ").replace("-", " ")
-    return f"{f.text}\n{place}"
+    return f"{f.text}\n{place(f.file)}"
 
 
-def exchange(record: dict, secret_values: list[str] = ()) -> str | None:
-    """A history record as it is indexed and shown, or None if it's left out (secret_values: the saved
-    secrets, which it mustn't hold)."""
+def exchange(record: dict, guard: Guard | None = None) -> str | None:
+    """A history record as it is indexed and shown, or None if it's left out (guard: the secrets' values,
+    which it mustn't hold)."""
     from ..profile.redact import redact
     from ..safety import mentions_secrets
     said, reply = str(record.get("transcript") or "").strip(), str(record.get("reply") or "").strip()
@@ -81,7 +106,7 @@ def exchange(record: dict, secret_values: list[str] = ()) -> str | None:
         return None
     if any(mentions_secrets(t) or SPOKEN_SECRETS.search(t) for t in (said, reply)):
         return None
-    if any(v in said or v in reply for v in secret_values):
+    if guard and guard.holds(said, reply):
         return None
     return redact(f"You said: {said}\nAuren: {reply}" if reply else f"You said: {said}")
 
@@ -104,19 +129,20 @@ class Index:
         q = query(words)
         if not q:
             return []
+        self.store.bury_secrets()               # a secret written by hand stays out after it's removed
+        guard = self.store.guard()
         for attempt in (1, 2):
             try:
                 with contextlib.closing(self._open()) as db:
-                    self._sync(db)
+                    self._sync(db, guard)
                     hits = self._query(db, q, "fact", facts) + self._query(db, q, "exchange", exchanges)
                 break
             except sqlite3.DatabaseError as e:
-                if attempt == 2:
+                if attempt == 2 or not corrupt(e):
                     raise
                 log.warning("memory index unreadable (%s): building it again", e)
                 self.drop()
-        secret_values = self._secret_values()
-        return [h for h in hits if not any(v in h.text for v in secret_values)]
+        return [h for h in hits if not guard.holds_fact(h.text, h.file)]
 
     def drop(self) -> None:
         for suffix in ("", "-journal", "-wal", "-shm"):
@@ -129,10 +155,11 @@ class Index:
         from ..config import _private
         _private(self.store.root)
         new = not self.path.exists()
-        db = sqlite3.connect(self.path, timeout=5)
+        db = sqlite3.connect(self.path, timeout=BUSY / 1000)
         try:
             if new:
                 self.path.chmod(0o600)
+            db.execute(f"PRAGMA busy_timeout = {BUSY}")
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
             db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5("
                        "body, kind UNINDEXED, ref UNINDEXED, at UNINDEXED, shown UNINDEXED, tokenize='porter unicode61')")
@@ -155,17 +182,17 @@ class Index:
     def _set(db: sqlite3.Connection, key: str, value: str) -> None:
         db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
 
-    def _secret_values(self) -> list[str]:
-        """The saved secrets' values (long enough not to match by chance)."""
-        return [v for v in (f.text.split(":", 1)[-1].strip() for f in self.store.facts([SECRETS])) if len(v) >= 4]
-
     def _secrets_signature(self) -> str:
-        """Only when secrets.md changed, not what is in it (the index never holds it)."""
-        try:
-            st = (self.store.root / SECRETS).stat()
-        except OSError:
-            return ""
-        return f"{st.st_mtime_ns} {st.st_size}"
+        """Only when secrets.md or .tombstones changed, not what is in them (the index never holds them)."""
+        out = []
+        for name in (SECRETS, TOMBSTONES):
+            try:
+                st = (self.store.root / name).stat()
+            except OSError:
+                out.append("-")
+                continue
+            out.append(f"{st.st_mtime_ns} {st.st_size}")
+        return " ".join(out)
 
     def _signature(self) -> str:
         out = []
@@ -175,30 +202,30 @@ class Index:
                 out.append([f, st.st_mtime_ns, st.st_size])
         return json.dumps(out)
 
-    def _sync(self, db: sqlite3.Connection) -> None:
+    def _sync(self, db: sqlite3.Connection, guard: Guard) -> None:
         # Write-locked from the first read: two searches at once (tools run in threads, `auren memory` in
         # another process) would otherwise both read the same history offset and add its lines twice.
         db.execute("BEGIN IMMEDIATE")
-        sig = self._signature()
-        if self._meta(db, "files") != sig:
+        sig = self._signature() + "\n" + self._secrets_signature()
+        if self._meta(db, "files") != sig:              # a secret saved: facts are read again without it
             db.execute("DELETE FROM docs WHERE kind = 'fact'")
             db.executemany("INSERT INTO docs (body, kind, ref, at, shown) VALUES (?, 'fact', ?, '', ?)",
-                           [(fact_body(f), f"{f.file}#{f.id}", f.text) for f in self.store.facts()])
+                           [(fact_body(f), f"{f.file}#{f.id}", f.text) for f in self.store.facts()
+                            if not guard.holds_fact(f.text, f.file)])
             self._set(db, "files", sig)
         secrets = self._secrets_signature()
-        if self._meta(db, "secrets") != secrets:        # a secret saved: past exchanges are read again without it
+        if self._meta(db, "secrets") != secrets:        # and past exchanges too
             self._set(db, "history", "{}")
             self._set(db, "secrets", secrets)
-        self._sync_history(db)
+        self._sync_history(db, guard)
         db.commit()
 
-    def _sync_history(self, db: sqlite3.Connection) -> None:
+    def _sync_history(self, db: sqlite3.Connection, guard: Guard) -> None:
         try:
             st = self.history.stat()
         except OSError:
             st = None
         known = json.loads(self._meta(db, "history") or "{}")
-        secret_values = self._secret_values()
         start = int(known.get("offset", 0))
         if st is None or known.get("inode") != st.st_ino or st.st_size < start:
             db.execute("DELETE FROM docs WHERE kind = 'exchange'")
@@ -222,7 +249,7 @@ class Index:
                 continue
             if not isinstance(record, dict):
                 continue
-            shown = exchange(record, secret_values)
+            shown = exchange(record, guard)
             if shown:
                 rows.append((shown, f"history:{at}", day(record.get("at")), shown))
         db.executemany("INSERT INTO docs (body, kind, ref, at, shown) VALUES (?, 'exchange', ?, ?, ?)", rows)

@@ -1,7 +1,8 @@
 """auren memory: the switch and a look at what is remembered.
 
   auren memory status     # on or off, how many files, the core's size
-  auren memory on | off   # memory.enabled in config.toml; the daemon picks it up (Claude starts again)
+  auren memory on | off   # memory.enabled in config.toml: the daemon switches, after the answer in progress
+                          # (Claude starts again); an `auren chat` already open keeps what it started with
   auren memory show       # core.md as it is
   auren memory path       # the memory folder
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 import sys
 
 USAGE = "usage: auren memory on|off|status|show|path"
+SWITCH_WAIT = 120       # seconds: the switch waits for the answer in progress
 
 
 def main(args: list[str]) -> int:
@@ -23,16 +25,7 @@ def main(args: list[str]) -> int:
         print(memory.ROOT)
         return 0
     if cmd in ("on", "off"):
-        from ..settings import _tell_daemon, set_value
-        try:
-            set_value("memory.enabled", "true" if cmd == "on" else "false")
-        except ValueError as e:
-            print(e, file=sys.stderr)
-            return 1
-        reply = _tell_daemon()
-        note = " (macOS: memory isn't available here yet)" if config.MAC else ""
-        print(f"memory {cmd}" + (f" ({reply})" if reply else " (used when Auren starts)") + note)
-        return 0
+        return _switch(cmd)
     if cmd == "show":
         core = memory.ROOT / "core.md"
         if not core.is_file():
@@ -47,4 +40,32 @@ def main(args: list[str]) -> int:
     print(f"folder: {memory.ROOT}")
     print(f"files: {st.count()}")
     print(f"core: about {tokens(render(st))} of {BUDGET} tokens")
+    return 0
+
+
+def _switch(cmd: str) -> int:
+    """The daemon does it, as one step (daemon.set_memory); without a daemon, config.toml is changed for
+    when it starts."""
+    from .. import config, memory
+    from ..ctl import send
+    from ..settings import set_value
+    if config.MAC:
+        print(memory.UNAVAILABLE, file=sys.stderr)
+        return 1
+    try:
+        reply = send(f"memory {cmd}", timeout=SWITCH_WAIT)
+    except TimeoutError:
+        print(f"Auren is busy: memory turns {cmd} when the answer in progress ends", file=sys.stderr)
+        return 0
+    except OSError:
+        reply = ""
+    if reply and not reply.startswith("unknown command"):
+        print(reply)
+        return 1 if reply.startswith("I couldn't") else 0
+    try:
+        set_value("memory.enabled", "true" if cmd == "on" else "false")
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"memory {cmd} (used when Auren starts)")
     return 0
