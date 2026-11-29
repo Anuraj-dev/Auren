@@ -75,6 +75,7 @@ QUIET_TICK = 0.2         # how often a listen checks for quiet
 # last one repeats until it works.
 VOICE_RETRY = (30, 60, 120, 300, 600)
 RESTART_EXIT = 75        # macOS: the daemon restarts itself to turn on a permission (the launch agent starts it again)
+EXTRACT_IDLE = 5 * 60    # seconds without a request, then what was said is looked over for memories
 ALREADY_SENT = 2         # seconds after a send by itself (of something heard) in which the talk key does nothing
 # Said on its own, these start a fresh conversation instead of going to the brain.
 FORGET = re.compile(r"^\W*(?:(?:ok(?:ay)?|hey|auren)\W+)*(?:start (?:fresh|over|a new conversation)|new conversation|"
@@ -157,6 +158,9 @@ class Daemon:
     _quiet_watch: asyncio.Task | None = None   # the current listen's _watch_quiet (kept: the loop holds tasks weakly)
     _voice_task: asyncio.Task | None = None    # _fetch_voice, while the voice is missing (one at a time)
     _voice_wake: asyncio.Event | None = None   # set by voice-load: try the cache now, not after the wait
+    _extract_timer: asyncio.TimerHandle | None = None   # extraction after EXTRACT_IDLE seconds without a request
+    _extracting: asyncio.Task | None = None    # the extraction round running now (memory/extract.py)
+    _extract_again = False                # asked for while one ran: another round once it ends
 
     def __init__(self, speak: bool = True):
         self.settings = load_settings()
@@ -469,6 +473,8 @@ class Daemon:
                                "voice": self.voice_on, "safety": self.tools.level})
         if cmd == "reload":
             return await self._reload()
+        if cmd == "memory" and arg.split()[:1] not in (["on"], ["off"]):
+            return await self._memory_page(arg)     # the panel's Memory page
         if cmd == "memory":                     # auren memory on|off: answered once it's done
             want = {"on": True, "off": False}.get(arg.strip())
             if want is None:
@@ -798,6 +804,83 @@ class Daemon:
         except BrainError as e:
             log.error("brain didn't start: %s", e)
 
+    MEMORY_USAGE = ("usage: memory on|off|status|recent [n]|core|pin <id>|unpin <id>|delete <id>|folder|open"
+                    "|set <toggle> on|off")
+
+    async def _memory_page(self, arg: str) -> str:
+        """The panel's Memory page (memory/page.py; docs/ipc.md). Replies JSON for status, recent and core,
+        a line for the rest; one starting `error:` is a failure."""
+        from .memory import page
+        sub, _, rest = arg.strip().partition(" ")
+        rest = rest.strip()
+        try:
+            if sub == "status":
+                return page.dumps(await asyncio.to_thread(page.status, self.settings))
+            if sub == "recent":
+                n = int(rest) if rest.isdigit() else page.RECENT
+                return page.dumps(await asyncio.to_thread(page.recent, n))
+            if sub == "core":
+                return page.dumps(await asyncio.to_thread(page.core_facts))
+            if sub in ("pin", "unpin") and rest:
+                return await asyncio.to_thread(page.pin, rest, sub == "pin")
+            if sub == "delete" and rest:
+                return await asyncio.to_thread(page.delete, rest)
+            if sub == "folder":
+                return str(memory.ROOT)
+            if sub == "open":
+                return await asyncio.to_thread(page.open_folder)
+            if sub == "set":
+                key, _, value = rest.partition(" ")
+                want = {"on": True, "off": False}.get(value.strip())
+                key = key if "." in key else f"memory.{key}"
+                if key not in page.TOGGLES or want is None:
+                    return "usage: memory set " + "|".join(page.TOGGLES) + " on|off"
+                self._save({key: want})
+                if key == "memory.extract" and not want and self._extract_timer:
+                    self._extract_timer.cancel()
+                    self._extract_timer = None
+                return f"{key} {'on' if want else 'off'}"
+        except (OSError, ValueError) as e:      # page.Refused too
+            return f"error: {e}"
+        return self.MEMORY_USAGE
+
+    # --- extraction (memory/extract.py) ------------------------------------------------------
+
+    def _extract_later(self) -> None:
+        """An exchange was had with memory on: extraction runs once no request came for EXTRACT_IDLE seconds."""
+        loop = self.loop
+        if loop is None or MAC:
+            return
+        if self._extract_timer:
+            self._extract_timer.cancel()
+        self._extract_timer = loop.call_later(EXTRACT_IDLE, self._extract_now)
+
+    def _extract_now(self) -> None:
+        """Run extraction now, in a thread, beside whatever else runs (a request, a fresh conversation). Memory
+        off or memory.extract false: nothing is started (extract.run looks again)."""
+        from .memory import extract
+        if self._extract_timer:
+            self._extract_timer.cancel()
+            self._extract_timer = None
+        if MAC or self.loop is None or not extract.wanted():
+            return
+        if self._extracting and not self._extracting.done():
+            self._extract_again = True
+            return
+
+        async def go() -> None:
+            while True:
+                self._extract_again = False
+                try:
+                    n = await asyncio.to_thread(extract.run, self.brain)
+                    if n:
+                        log.info("extraction saved or changed %d memories", n)
+                except Exception as e:  # noqa: BLE001 - extraction never takes the daemon down
+                    log.error("extraction failed: %s", type(e).__name__)
+                if not self._extract_again:
+                    return
+        self._extracting = self.loop.create_task(go())
+
     def _brain_name(self) -> str:
         return "codex" if self.brain.using_backup else "claude"
 
@@ -981,6 +1064,7 @@ class Daemon:
             if not self.listening:
                 self.set_state("thinking", "Starting fresh…")
             self._fresh()
+            self._extract_now()                 # what the old conversation said is looked over first
             await self._restart_brain(self.brain.forget)
             log.info("fresh conversation")
             self._history({"at": time.time(), "source": "forget", "transcript": "", "reply": "(fresh conversation)",
@@ -1101,6 +1185,8 @@ class Daemon:
             to_brain = f"{PHONE_NOTE}\n{to_brain}"
         tools = list(already or [])
         reply = ""
+        if getattr(self.brain, "starts_fresh", False):     # Claude's conversation is full: a fresh one begins with this
+            self._extract_now()
 
         def progress(state: str, detail: str, **extra) -> None:
             # Checked on the loop, where cancel() runs: once stopped, events still in the stream
@@ -1195,6 +1281,13 @@ class Daemon:
             self.set_state("idle", detail)
 
     def _history(self, record: dict) -> None:
+        """One line in history.jsonl. An exchange had with memory on carries its generation (`memory`), which
+        extraction goes by (with memory off the line is as it was)."""
+        seen = self._memory_seen
+        if seen and seen[0] and record.get("source") != "forget" and record.get("transcript") \
+                and not str(record.get("reply", "")).startswith("(cancelled"):
+            record = {**record, "memory": seen[1]}
+            self._extract_later()
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with (STATE_DIR / "history.jsonl").open("a") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")

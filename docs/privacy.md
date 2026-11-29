@@ -10,6 +10,7 @@ receive data as described below. Auren has no separate telemetry or analytics se
 | AssemblyAI | Microphone audio while listening, plus up to 100 vocabulary terms drawn from built-ins, your custom words, bookmarks, app names, and project names |
 | Claude Code or Codex's model provider | Your transcript or typed request, conversation context, a compact machine profile, personal instructions, routines, and results of tools the model calls |
 | Claude Code or Codex's model provider, with memory on | The core of what Auren remembers (`core.md`, up to about 500 tokens) in every conversation, and what `memory_search` returns when the model looks something up (saved facts and redacted past exchanges). A saved secret's value is sent only when the model fetches it with `memory_secret` for a task, such as typing a Wi-Fi password into a page |
+| Claude Code's model provider (Haiku), or Codex's on a usage limit, with memory on and `memory.extract` true | Extraction: after 5 quiet minutes and before a fresh conversation, a separate one-off call with no tools gets the new exchanges since the last one (what you said and what Auren replied, up to 30 at a time; any that hold or speak of a secret are left out) and up to 200 of the facts saved now (secrets never) |
 | Selected model provider, when screen tools are used | Requested screenshots, including visible app and browser content |
 | Claude Code's model provider, for the full-access send judge | The last six conversation lines, the proposed message and destination, and a screenshot for a screen-based send |
 | GitHub | Release checks and source downloads; authentication uses `GH_TOKEN`, `GITHUB_TOKEN`, or an existing `gh` login when available. Browser setup downloads the Open Browser Use release from github.com/iFurySt/open-browser-use. The phone app asks api.github.com for the latest release when it opens (at most every 6 hours) and downloads its APK from there when you tap Update; these requests carry no account or pairing data |
@@ -39,7 +40,7 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 |---|---|
 | `~/.config/auren/` | API key file, settings, vocabulary, instructions, routines, and UI preferences |
 | `~/.local/state/auren/history.jsonl` | Transcripts, replies, tool names, timings, and brain used |
-| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt. Next to the folder: `memory.tombstones` (salted hashes of every secret value saved, 0600), `memory.lock` and `memory.gen` (a counter moved on when memory is turned on or off or wiped) |
+| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), `.extracted` (how far extraction has read `history.jsonl`), and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt. Next to the folder: `memory.tombstones` (salted hashes of every secret value saved, 0600), `memory.lock` and `memory.gen` (a counter moved on when memory is turned on or off or wiped) |
 | `~/.local/state/auren/daemon.log` | Activity, failures, questions, and diagnostic details |
 | `~/.local/state/auren/jobs/` | Shell job output |
 | `~/.local/state/auren/herdr-jobs.json` | Jobs Auren created in herdr |
@@ -52,8 +53,17 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 ### Memory
 
 Memory is on by default on Linux and not available on macOS yet. Auren saves a fact when you ask it to
-("remember that I use Zen for work") and looks things up when it needs them; it doesn't save anything
-from a conversation on its own yet. `secrets.md` is never indexed, never searched and never put in the
+("remember that I use Zen for work") and looks things up when it needs them. With `memory.extract` on
+(the default) it also picks things up on its own: after 5 quiet minutes, and before a fresh conversation
+(a long one restarting, or "forget everything"), a one-off Haiku call (Codex on a usage limit) reads the
+exchanges had since the last time and answers with changes (add, update, replace, close, mentioned) that
+code checks and applies; the model writes no file. It never saves a secret, nothing that holds or looks
+like one, and nothing about health or money unless you said "remember" in that exchange; it never changes
+a pinned fact. Only exchanges had with memory on, since it was last turned on or wiped, are read (their
+`memory` field in `history.jsonl`); how far it got is `memory/.extracted`. Each fact it saves is marked
+`auto` and listed on the panel's Memory page with a delete button. A fact in `core.md` unused for 90 days
+leaves the prompt and stays in the file and in search; using it again (search returning it, or extraction
+seeing it mentioned) brings it back. Pinned facts never age. `secrets.md` is never indexed, never searched and never put in the
 prompt, and a secret is saved exactly as given (spaces, quotes and all). Past exchanges that mention
 passwords, PINs, keys, codes or tokens are left out of the index. Nothing that holds a secret's value,
 whatever its case, is indexed, searched, put in the prompt or said back when a fact is saved: not a past

@@ -57,6 +57,17 @@ def _no_judge(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_oneoff(tmp_path_factory, monkeypatch):
+    """No real one-off Claude or Codex call (extraction) starts in tests: each fails (test_extract fakes them)."""
+    from auren.brain import BrainError, oneoff
+
+    def missing(*args, **kwargs):
+        raise BrainError("not in tests")
+    monkeypatch.setattr(oneoff, "_run", missing)
+    monkeypatch.setattr(oneoff, "brain_dir", lambda: tmp_path_factory.mktemp("oneoff"))
+
+
+@pytest.fixture(autouse=True)
 def _own_memory(tmp_path_factory, monkeypatch):
     """Tests never read or write the developer's own memory folder or history: both live in a temp folder."""
     from auren import memory
