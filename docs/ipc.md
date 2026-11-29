@@ -85,7 +85,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `autosend on\|off\|toggle` / `autosend after N` | Send by itself when you stop talking, and after how many seconds (1 to 15; saved in `config.toml`) |
 | `yes` / `no` | Answer the question(s) it is waiting on (the bubble's and the panel's buttons send these; bind them to keys if you like). The reply says how many were approved or dropped, or that nothing is waiting |
 | `status` | JSON: state, brain, mode, effort, voice, safety |
-| `reload` | Re-read `config.toml` and the vocabulary and apply what changed (`auren config` and `auren vocab` send it) |
+| `reload` | Re-read `config.toml` and the vocabulary and apply what changed (`auren config` and `auren vocab` send it). A change to `memory.enabled` is switched before it replies, after the answer in progress |
 | `permissions` / `permissions microphone\|accessibility\|screen` / `permissions status` | macOS only: ask for all the permissions, or one, or just report them, as JSON with `program` (Auren.app, or the Python macOS asks about without it), `talk_keys` (the key listener is running), `keys_waiting` (it starts by itself once Accessibility is allowed), `waiting` (allowed, as a new process sees it, but this one can use it only from its next start), `restarting` (what the daemon restarts itself for once it's idle, exiting with 75 so its launch agent starts it again) and `restart` (what that restart was already tried for and didn't turn on: the user's Restart). The setup window, `auren doctor` and `auren permissions` send it |
 | `quit` | Stop the daemon |
 

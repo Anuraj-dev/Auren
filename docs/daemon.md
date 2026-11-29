@@ -41,8 +41,10 @@ tokens, pinned facts first), `prefs.md`, `loops.md`, `people/<name>.md`, `projec
 `secrets.md` (mode 0600, never searched or in the prompt). A fact is one list item, with its id and dates
 in an HTML comment at the end of the line. `index.sqlite` is a keyword index (SQLite FTS5, BM25) over the
 files and `history.jsonl`, brought up to date before each search and rebuilt if it is corrupt (one that
-is only busy is waited for, then kept). Every change to the files holds `memory/.lock` (`fcntl.flock`),
-so the daemon and `auren ask` can save at once. The core goes in a `<memory>` block after the snapshot in
+is only busy is waited for, then kept). Every change to the files holds `memory.lock` (`fcntl.flock`,
+next to the folder) exclusively, and a search, its index update and the core read the secrets and facts
+holding it shared, so the daemon, `auren chat` and `auren ask` can save and search at once and a search
+never uses a guard from before a secret was saved. The core goes in a `<memory>` block after the snapshot in
 each request's message, not in the system prompt: a warm Claude process keeps the prompt it started with,
 and the core changes with every save. The memory rules stay in the system prompt.
 
@@ -55,17 +57,23 @@ The brain gets five tools: `memory_search`, `memory_secret`, `memory_save`, `mem
   answer lock: write `config.toml` (if that fails, nothing changes and Auren says so), set the switch,
   restart Claude and clear the Codex backup. So it waits for an answer in progress, and a request asked
   after it runs after the whole switch. Off, the prompt and the tool list are what they were without
-  memory. `auren memory on|off` sends the socket command `memory on|off`, which does the same (and writes
-  `config.toml` itself when the daemon isn't running); `auren memory status|show|path` read the files. An
-  `auren chat` already open keeps the setting it started with.
+  memory. `auren memory on|off` sends the socket command `memory on|off`, which does the same (and
+  switches it itself, `memory.switch`, when the daemon isn't running); `auren memory status|show|path`
+  read the files. A `reload` (`auren config set memory.enabled …`) that changes it does the same switch
+  before it replies.
+- The switch holds for every process: each reads `memory.enabled` from `config.toml` (again only when the
+  file changed; a file with a mistake in it keeps the last value) when a request starts and at each memory
+  tool call. Switching and wiping move `memory.gen` (next to the memory folder, so memory off creates
+  nothing in it) on, holding `memory.lock`. The daemon before each answer, and `auren chat` before each
+  message, compare `memory.state()` with what their Claude started with and start it again if it changed.
 - "wipe your memory" (also "erase all of your memory", "delete your memory about me"): asks first at
   every approval level, Full access too (`daemon.MEMORY_WIPE`). Only a "yes" (`parse_answer`) as the next
   thing said deletes the memory folder; anything else, including a question about it, cancels the wipe.
   Nothing about it goes to the brain, which can't approve it. The fresh conversation comes before any
   request that was waiting.
-- A memory tool holds `memory.LOCK` for its whole work, and turning memory off or wiping it takes the
-  same lock and moves `memory.generation()` on: a tool call that began before (an interrupted answer's)
-  does nothing and says so.
+- A memory tool holds `memory.LOCK` and `memory.lock` for its whole work, and turning memory off or
+  wiping it takes the same locks and moves `memory.generation()` on: a tool call that began before (an
+  interrupted answer's, another process's) does nothing and says so.
 
 With memory on, "clear your memory" goes to the brain, which asks whether you mean a fresh conversation
 or a wipe; with memory off it is a fresh conversation, as before.
