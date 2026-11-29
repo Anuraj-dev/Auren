@@ -111,6 +111,7 @@ For every `memory` command but `on|off`, a reply starting `error:` is a failure 
 | `~/.local/state/auren/mascot.json` | mascot | Its place and size |
 | `~/.local/state/auren/history.jsonl` | daemon | Every exchange (read by the bar plugin). One had with memory on and `memory.extract` true also has `memory`: the generation it was had in, which extraction goes by |
 | `~/.local/state/auren/memory.extracted` | daemon (extraction) | `{"inode", "offset", "start", "hash"}`: how far `history.jsonl` has been read for memories (the sha256 of the last line read, from `start` to `offset`; another inode or hash reads from 0). Written after every round, whether or not anything was saved |
+| `~/.local/state/auren/memory.imported` | `auren memory import history` | `{"history": {"at", "head", "before"}}`: how far the history import got (a byte offset into `history.jsonl`, and 16-hex sha256 prefixes of its first line and of the line ending at `at`; either one differing starts from 0). Kept apart from `memory.extracted`. Written under the memory lock only after a batch the user said yes to, with memory on in the generation the import began in; never moved back. A wipe removes it |
 | `~/.local/state/auren/daemon.log` | daemon | Log |
 | `~/.local/state/auren/phone/` | daemon, `auren phone` | Paired phones (token hashes), the open pairing, the phone's inbox ([phone.md](phone.md#files)) |
 | `~/.local/state/auren/herdr-jobs.json` | tools | herdr tabs Auren created |

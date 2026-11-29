@@ -14,7 +14,7 @@ files' lock alone, as a memory tool does: a fact already saved isn't doubled, an
 was turned off, or switched or wiped, since the import began (its generation, taken before anything is
 read or shown). What extraction leaves out stays out (secrets, health and money without "remember"), and an
 addition is also left out here if it holds a saved secret's value or looks like a password, key or token
-(guard.py, index.SPOKEN_SECRETS, safety.mentions_secrets, profile.redact). History goes through
+(index.secretive, the one detector, and NAME = value). History goes through
 index.exchange first, as search does: exchanges about secrets are never read.
 
 The history import can be resumed: how far it got is kept in `memory.imported`, next to the memory folder,
@@ -53,20 +53,13 @@ extract = facts
 
 # --- what is kept --------------------------------------------------------------------------------------
 
-def secret_like(text: str) -> bool:
-    """Does this text look like a password, PIN, key or token (said, written as NAME=value, or a token's
-    shape)?"""
-    from ..profile.redact import redact
-    from ..safety import mentions_secrets
-    from .index import SPOKEN_SECRETS
-    # A token's shape is matched with its case (sk-, ghp_, AIza): the text as it came and with its first
-    # letter lowered (a model may have capitalised it, "Sk-ant-...").
-    variants = {text, text[:1].lower() + text[1:]}
-    return any(mentions_secrets(t) or SPOKEN_SECRETS.search(t) or _NAMED_SECRET.search(t) or redact(t) != t
-               for t in variants)
+def secret_like(*texts: str, guard=None) -> bool:
+    """Does any of these hold a saved secret's value, or look like a password, PIN, key or token? The one
+    detector (index.secretive), and an assignment with spaces round it (GITHUB_TOKEN = x), which it lets by."""
+    from .index import secretive
+    return secretive(*texts, guard=guard) or any(t and _NAMED_SECRET.search(t) for t in texts)
 
 
-# GITHUB_TOKEN = x, api_key: x (redact catches NAME=value only with nothing between)
 _NAMED_SECRET = re.compile(r"\b\w*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)\w*\s*[:=]", re.I)
 
 
@@ -87,7 +80,7 @@ def keep(ops: list[Op], store, seen: set[str]) -> Picked:
         if op.op != "add":
             out.known += 1
             continue
-        if guard.holds(op.text, op.name) or secret_like(op.text) or (op.name and secret_like(op.name)):
+        if secret_like(op.text, op.name, guard=guard):
             out.secret += 1
             continue
         key = _normal(op.text)
@@ -228,9 +221,12 @@ def run(batches: Iterator[tuple[str, list[Exchange], dict | None]], gen: int | N
             return res
         try:
             ops = extract([ex for ex in exchanges if ex.said], store=st, ask=model) if exchanges else []
-        except BrainError as e:
+        except BrainError as e:            # UsageLimit too: stop here; what was saved keeps its place
             out(f"No model answered ({str(e)[:200]}): stopped; nothing from this batch was saved. "
-                "Run it again to go on.")
+                "Run it again to go on from here.")
+            if behind is not None and res.saved and not preview:
+                with contextlib.suppress(Changed):
+                    save([], gen, behind)
             res.stopped = res.failed = True
             return res
         got = keep(ops, st, seen)
@@ -449,7 +445,7 @@ def _in(note: Note, folder: str) -> bool:
 
 def _hidden(text: str, guard) -> bool:
     """A name not to read or show: it holds a saved secret's value, or looks like a secret."""
-    return bool(guard.holds(text) or secret_like(text))
+    return secret_like(text, guard=guard)
 
 
 def readable(all_notes: list[Note], guard) -> list[Note]:

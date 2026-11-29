@@ -213,6 +213,26 @@ def test_memory_turned_off_while_asking_saves_nothing():
     assert saved() == [] and imports.read_progress() == {}
 
 
+def test_a_model_failing_part_way_keeps_the_progress_of_what_was_saved(monkeypatch):
+    calls = []
+
+    def flaky(exs, store=None, ask=None):
+        calls.append(1)
+        if len(calls) == 3:
+            raise UsageLimit("limited")
+        return facts(exs, store=store, ask=rules)
+    monkeypatch.setattr(imports, "extract", flaky)
+    write_history(HISTORY)
+    code, ask, shown = history("yes", "yes")
+    assert code == 1 and saved() == FACTS[:2] and "No model answered" in shown
+    at = imports.read_progress()["history"]["at"]
+    assert at == len(b"".join(json.dumps(r).encode() + b"\n" for r in HISTORY[:4]))
+
+    monkeypatch.setattr(imports, "extract", lambda exs, store=None, ask=None: facts(exs, store=store, ask=rules))
+    code, ask, shown = history("yes", "yes")
+    assert code == 0 and saved() == FACTS and "Zen" not in shown
+
+
 def test_a_wipe_while_asking_saves_nothing():
     """The generation is taken before the preview: a wipe during the question is seen when saving."""
     memory.open_store().save("Name is Sam")
@@ -237,6 +257,17 @@ def test_memory_turned_off_between_batches_stops_even_a_preview(monkeypatch):
     shown = []
     assert imports.import_history(preview=True, size=2, ask=Asker(), out=shown.append) == 1
     assert len(calls) == 1 and "turned off" in "\n".join(shown)
+
+
+def test_the_same_fact_in_two_batches_is_saved_once_and_not_again_on_a_rerun():
+    write_history([record("remember that I use Zen for work", n=0), record("chatter", n=1),
+                   record("Remember that I use zen for work.", n=2), record("remember I like jazz", n=3)])
+    code, ask, shown = history("yes", "yes")
+    assert sorted(saved()) == ["I like jazz", "I use Zen for work"]
+    assert shown.count("I use Zen for work") == 1
+    code, ask, shown = history(restart=True)
+    assert ask.asked == [] and "Nothing new to import." in shown
+    assert sorted(saved()) == ["I like jazz", "I use Zen for work"]
 
 
 def test_progress_never_goes_back():
