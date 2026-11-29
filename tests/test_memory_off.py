@@ -145,8 +145,9 @@ def test_no_proactive_loop_runs_and_its_record_is_never_made(tmp_path, monkeypat
     else:
         off()
     with settings.CONFIG_FILE.open("a") as f:
-        f.write("[proactive]\nbriefing = true\ninterrupts = true\n")
+        f.write("[proactive]\nbriefing = true\ninterrupts = true\nheartbeat = true\n")
     assert not memory.enabled() and not proactive.wanted(settings.load())
+    assert not proactive.heartbeat_on(settings.load())
     made = []
     monkeypatch.setattr(daemon.Daemon, "_new_proactive", lambda self: made.append(1))
 

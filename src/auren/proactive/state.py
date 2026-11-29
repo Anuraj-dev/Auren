@@ -2,7 +2,8 @@
 
 It holds only what makes each thing said once: which reminders have fired, which job states were seen,
 whether the battery warning was given this discharge, which update was mentioned, when the last briefing
-was and when the user was last seen, and what is waiting to be said. Everything else comes from the
+was and when the user was last seen, how many heartbeat remarks were said today, and what is waiting
+to be said. Everything else comes from the
 memory files themselves, so the record can be deleted at any time.
 
 It is written atomically, holding memory.LOCK, and only while memory is on and in the generation it was
@@ -26,7 +27,7 @@ def path():
 
 def fresh() -> dict:
     return {"fired": {}, "jobs": {}, "battery_warned": False, "update_said": "", "briefed_day": "",
-            "briefed_at": None, "last_present": None, "pending": [], "recent": []}
+            "briefed_at": None, "last_present": None, "pending": [], "recent": [], "heartbeat": {}}
 
 
 def load() -> tuple[dict, int]:

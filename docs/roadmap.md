@@ -35,7 +35,7 @@ These are ideas for future work, not promises for a particular release:
 - User-installed mascots without edits to the shipped QML.
 - History retention controls and a more restrictive read-only approval mode.
 - The rest of memory ([plan](plans/memory.md)): facts picked up from conversations on their own, a Memory
-  page in the panel, imports, and a periodic check-in (`proactive.heartbeat`) with a daily cap.
+  page in the panel, imports, and "not now" for the heartbeat (`proactive.heartbeat`).
 - Browser control in standalone web-app windows.
 - The phone remote on macOS, and a Homebrew tap for the Mac.
 

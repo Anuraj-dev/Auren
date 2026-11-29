@@ -184,7 +184,7 @@ KEYS = [
     Key("proactive.interrupts", "proactive.interrupts", True, _boolean,
         "Speak up when a reminder is due, an agent job finishes, the battery runs low or an update is ready (needs memory on)"),
     Key("proactive.heartbeat", "proactive.heartbeat", False, _boolean,
-        "Now and then, ask the brain whether anything is worth saying (spends your Claude allowance; not used yet)"),
+        "Every few minutes, one cheap model call: is anything worth saying? (spends your Claude allowance; needs memory on)"),
     Key("proactive.heartbeat_minutes", "proactive.heartbeat_minutes", 30, _number(5, 240, whole=True),
         "Minutes between heartbeat checks: 5 to 240"),
     Key("proactive.daily_cap", "proactive.daily_cap", 3, _number(0, 20, whole=True),

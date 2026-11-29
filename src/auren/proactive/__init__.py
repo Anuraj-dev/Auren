@@ -3,7 +3,7 @@ hearing about (an agent job finished, the battery running low, an update ready) 
 the start of the day or after a long time away.
 
 It all rides on memory: nothing here runs unless `memory.enabled()` is true and the matching
-`[proactive]` setting is on (`briefing`, `interrupts`). Linux only: on macOS nothing runs. With memory off
+`[proactive]` setting is on (`briefing`, `interrupts`, `heartbeat`). Linux only: on macOS nothing runs. With memory off
 the daemon is what it was before: no task is started and no file is read or written.
 
     scheduler.py   reminders: open loops in loops.md with a `due=` time
@@ -11,6 +11,7 @@ the daemon is what it was before: no task is started and no file is read or writ
     events.py      jobs, battery and update, polled cheaply
     queue.py       what waits to be said, and how several things become one sentence or two
     briefing.py    when a briefing is due, what goes in it, and how it is written
+    heartbeat.py   now and then, one cheap call: is anything worth saying? (off by default)
     oneoff.py      one Haiku call (Codex on a Claude usage limit) outside the conversation
     engine.py      the loop the daemon runs
     state.py       the small record that makes each thing said once
@@ -34,6 +35,10 @@ def interrupts_on(settings: dict) -> bool:
     return active() and settings.get("proactive.interrupts", True) is not False
 
 
+def heartbeat_on(settings: dict) -> bool:
+    return active() and settings.get("proactive.heartbeat", False) is True
+
+
 def wanted(settings: dict) -> bool:
     """Should the daemon run the proactive loop at all?"""
-    return briefing_on(settings) or interrupts_on(settings)
+    return briefing_on(settings) or interrupts_on(settings) or heartbeat_on(settings)

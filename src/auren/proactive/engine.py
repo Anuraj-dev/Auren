@@ -27,6 +27,7 @@ from . import briefing, interrupts_on, scheduler
 from . import briefing_on as _briefing_on
 from . import state as record
 from .events import POLL_EVERY, Events, failed_services
+from .heartbeat import Heartbeat
 from .oneoff import OneOff
 from .queue import Queue, merge
 from .quiet import Quiet
@@ -43,7 +44,7 @@ COMPOSED_FOR = 600.0            # a briefing written but not yet said is kept th
 class Proactive:
     def __init__(self, host, clock: Callable[[], float] = time.time, quiet: Quiet | None = None,
                  events: Events | None = None, oneoff: OneOff | None = None,
-                 failed: Callable[[], list[str]] = failed_services):
+                 failed: Callable[[], list[str]] = failed_services, heartbeat_oneoff: OneOff | None = None):
         self.host, self.clock = host, clock
         self.quiet = quiet or Quiet()
         self.events = events or Events()
@@ -61,6 +62,7 @@ class Proactive:
         self._clear_since: float | None = None
         self._saved_present = self.state.get("last_present") or 0.0
         self._composed: tuple[str, str, float, frozenset] | None = None
+        self.heartbeat = Heartbeat(self, heartbeat_oneoff)
 
     # --- settings -----------------------------------------------------------------------------------------
 
@@ -144,7 +146,7 @@ class Proactive:
         self.queue.drop(lambda it: not self.events.stale(it))
         self.queue.drop(lambda it: it["kind"] != "briefing" or (now - it["at"] < briefing.STALE and self.briefing_on))
         if not self.interrupts_on:                       # turned off meanwhile: only a briefing may still wait
-            self.queue.drop(lambda it: it["kind"] == "briefing")
+            self.queue.drop(lambda it: it["kind"] in ("briefing", "heartbeat"))     # (and a heartbeat remark)
         dirty = len(self.queue) != waiting
         if self.quiet.locked() is False:                 # the user is here
             dirty |= self._seen(now)
@@ -167,6 +169,7 @@ class Proactive:
         """One round: collect, and speak if the way is clear. Returns the seconds until the next round."""
         now = self.clock()
         await asyncio.to_thread(self.collect, now)
+        await self.heartbeat.sync(now)
         if not self.queue or not memory.enabled():
             self._clear_since = None
             return TICK
@@ -187,7 +190,7 @@ class Proactive:
 
     async def deliver(self, now: float) -> bool:
         """Say everything waiting, as one utterance. False if it couldn't be said now (it keeps waiting)."""
-        items = list(self.queue.items)
+        items = self.heartbeat.ready(list(self.queue.items), now)
         if not items:
             return False
         keys = frozenset(x["key"] for x in items)
@@ -225,6 +228,7 @@ class Proactive:
                 briefing.briefed(self.state, now)
                 for r in self.state["recent"]:
                     r["said"] = True
+            self.heartbeat.said(items, now)
             spoken = {x["key"] for x in items}
             for r in self.state["recent"]:
                 if r["key"] in spoken:
@@ -297,6 +301,12 @@ class Proactive:
     # --- the loop ----------------------------------------------------------------------------------------
 
     async def run(self) -> None:
+        try:
+            await self._rounds()
+        finally:
+            await self.heartbeat.close()          # a beat in progress is stopped and awaited, thread and all
+
+    async def _rounds(self) -> None:
         log.info("proactive: started (briefing %s, interrupts %s)",
                  "on" if self.briefing_on else "off", "on" if self.interrupts_on else "off")
         while True:

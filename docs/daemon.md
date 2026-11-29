@@ -72,14 +72,13 @@ or a wipe; with memory off it is a fresh conversation, as before.
 
 Memory is Linux only for now: on macOS the setting is ignored and it stays off; the phrases and
 `auren memory on|off` say it isn't available, and a reload doesn't restart anything for it. Settings: `memory.enabled`
-(default on) and `memory.extract`, plus the `proactive.*` settings below. `memory.extract`,
-`proactive.heartbeat`, `proactive.heartbeat_minutes` and `proactive.daily_cap` are read by later phases
-and do nothing yet.
+(default on) and `memory.extract`, plus the `proactive.*` settings below. `memory.extract` is read by a
+later phase and does nothing yet.
 
 ## Speaking first
 
 With memory on, Auren can speak without being asked (`src/auren/proactive/`). It is Linux only. It runs
-only while memory is on and `proactive.briefing` or `proactive.interrupts` is on. With memory off, or on
+only while memory is on and `proactive.briefing`, `proactive.interrupts` or `proactive.heartbeat` is on. With memory off, or on
 macOS, no task starts and no file is read or written. The daemon starts the loop in `serve()`, and starts
 or stops it when memory is turned on or off and when a `proactive.*` setting changes.
 
@@ -102,6 +101,18 @@ What it says:
   hits its usage limit. If neither answers, a plain one is built from the same facts. "What's up", "brief
   me" or "give me the status", said on its own, asks for it now (`daemon.BRIEF`). Without memory or with
   briefings off, these go to the brain as before.
+- **The heartbeat** (`proactive.heartbeat`, off by default: it spends your Claude allowance unprompted).
+  Every `proactive.heartbeat_minutes` (30), the first one that long after the daemon starts, one Claude
+  Haiku call (Codex on a usage limit) is shown the time, `core.md`, the open loops and the recent events,
+  and answers either nothing or one short remark. Most of the time it is nothing, and Auren stays silent.
+  A remark waits for quiet like anything else. At most `proactive.daily_cap` (3) remarks are said a day,
+  days starting at 4 am, and once they are said no call is made until the next day. A beat that comes
+  while Auren is busy or a quiet rule holds is put off without a call and tried again every minute. While
+  both brains are limited it skips its turn. A loop, an event or a line of the core that holds a saved
+  secret's value is left out of the call, and a remark that holds one is dropped; a remark is checked again
+  just before it is said. It is also dropped if memory was turned off, switched off and on, or wiped
+  after it was written, or the heartbeat turned off. Turning the heartbeat or memory off during a call
+  stops the call and waits for it to end. Its own module is `src/auren/proactive/heartbeat.py`.
 
 The away signal is the screen lock. Every 45 seconds the loop checks whether the screen is locked
 (hyprlock running, or logind's `LockedHint`). While it isn't, the user counts as there. The last time
@@ -195,5 +206,5 @@ and common project folders. Use `auren config` to override what it detects.
 
 ## Not yet
 
-- The heartbeat (`proactive.heartbeat`) and the daily cap (`proactive.daily_cap`).
+- The heartbeat taking "not now" or "stop suggesting that" as a preference.
 - A wake word; dictation mode.

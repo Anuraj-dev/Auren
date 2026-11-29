@@ -87,18 +87,19 @@ def _stream(pid=None, source=1, corked=False, **props):
 
 
 def test_the_mic_counts_other_apps_but_not_auren_its_monitors_or_meters():
-    parents = {501: 500, 500: 100, 100: 1, 900: 1}            # 501 is Auren's pw-record, under Auren (500)
     sources = [{"index": 1, "name": "alsa_input.mic"}, {"index": 2, "name": "alsa_output.speakers.monitor"}]
+    ours = {"auren.ears": "500"}                                       # Auren's pw-record, marked with its pid
 
     def probe(*streams):
-        return mic(_pactl(list(streams), sources), own=500, parent=parents.__getitem__)
+        return mic(_pactl(list(streams), sources), own=500)
     assert not probe()
-    assert not probe(_stream(501))                                     # Auren's own listen
+    assert not probe(_stream(501, **ours))                             # Auren's own listen
     assert not probe(_stream(900, source=2))                           # recording the speakers
     assert not probe(_stream(900, corked=True))                        # paused
     assert not probe(_stream(900, **{"media.name": "Peak detect"}))    # pavucontrol's level meter
     assert not probe(_stream(900, **{"stream.monitor": "true"}))
-    assert probe(_stream(501), _stream(900))                           # a call in another app
+    assert probe(_stream(501, **ours), _stream(900))                   # a call in another app
+    assert probe(_stream(500))                                         # unmarked: not Auren's, whatever its pid
     assert probe(_stream(None))                                        # someone, not known to be Auren
 
 
@@ -113,15 +114,15 @@ def test_the_screen_lock_from_hyprlock_or_logind():
         locked(runner({}), has(), session="")
 
 
-def test_each_rule_is_a_reason_and_a_broken_probe_counts_as_not_quiet_logged_once(caplog):
+def test_each_rule_is_a_reason_and_a_broken_probe_counts_as_quiet_logged_once(caplog):
     def broken():
         raise FileNotFoundError("hyprctl")
     on = {"dnd": True}
     q = Quiet({"do not disturb": lambda: on["dnd"], "fullscreen": broken, "microphone in use": lambda: False})
     with caplog.at_level(logging.WARNING, logger="auren"):
-        assert q.reasons() == ["do not disturb"]
+        assert q.reasons() == ["do not disturb", "fullscreen"]
         on["dnd"] = False
-        assert q.reasons() == [] and q.reasons() == []
+        assert q.reasons() == ["fullscreen"] and q.reasons() == ["fullscreen"]
     assert sum("can't tell fullscreen" in r.getMessage() for r in caplog.records) == 1
     assert q.locked() is None                                           # no lock probe: can't tell
     assert Quiet({"screen locked": broken}).locked() is None

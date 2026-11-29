@@ -73,6 +73,9 @@ Status: agreed, not started. The design and its reasons are in
   and quiet rules. "Not now" / "stop suggesting that" is saved as a preference the heartbeat reads.
   Off by default.
 - Tests: the cap, quiet rules, the suppression preference, skipping when both brains are limited.
+- (As built: the call gets the time, the core, the open loops and the recent events, with anything holding a
+  secret left out; a beat is put off without a call while Auren is busy or quiet. The suppression
+  preference is left for later.)
 
 ## Later
 
