@@ -295,7 +295,7 @@ def test_an_interrupted_reply_goes_back_to_idle():
     from types import SimpleNamespace
 
     states = []
-    d = SimpleNamespace(voice_on=True, voice=SimpleNamespace(speak=lambda text: False), state="idle")
+    d = SimpleNamespace(voice_on=True, voice=SimpleNamespace(speak=lambda text, cancel=None: False), state="idle")
     d.set_state = lambda state, detail="", **k: setattr(d, "state", state) or states.append((state, detail))
     d.idle = lambda detail="": d.set_state("idle", detail)
     asyncio.run(daemon.Daemon.say(d, "Hello."))

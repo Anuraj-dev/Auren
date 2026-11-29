@@ -46,6 +46,7 @@ Always present:
 | `safety` | Approval level: `ask`, `task`, `free` or `never` ([safety.md](safety.md#approval-levels)) |
 | `autosend`, `autosendAfter` | Auto-send on, and its delay in seconds ([daemon.md](daemon.md)) |
 | `origin` | Who owns the turn now: `desk`, `phone`, or `null` when nobody does ([phone.md](phone.md#how-a-phone-turn-works)) |
+| `proactivePaused` | `null`, or "proactive paused: <probe> failing" while a quiet check has failed without a break for 30 minutes ([daemon.md](daemon.md)) |
 
 Sometimes present:
 
@@ -85,7 +86,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `safety ask\|task\|free\|never` | How much Auren asks before risky actions (saved in `config.toml`) |
 | `autosend on\|off\|toggle` / `autosend after N` | Send by itself when you stop talking, and after how many seconds (1 to 15; saved in `config.toml`) |
 | `yes` / `no` | Answer the question(s) it is waiting on (the bubble's and the panel's buttons send these; bind them to keys if you like). The reply says how many were approved or dropped, or that nothing is waiting |
-| `status` | JSON: state, brain, mode, effort, voice, safety |
+| `status` | JSON: state, brain, mode, effort, voice, safety, proactivePaused |
 | `reload` | Re-read `config.toml` and the vocabulary and apply what changed (`auren config` and `auren vocab` send it) |
 | `permissions` / `permissions microphone\|accessibility\|screen` / `permissions status` | macOS only: ask for all the permissions, or one, or just report them, as JSON with `program` (Auren.app, or the Python macOS asks about without it), `talk_keys` (the key listener is running), `keys_waiting` (it starts by itself once Accessibility is allowed), `waiting` (allowed, as a new process sees it, but this one can use it only from its next start), `restarting` (what the daemon restarts itself for once it's idle, exiting with 75 so its launch agent starts it again) and `restart` (what that restart was already tried for and didn't turn on: the user's Restart). The setup window, `auren doctor` and `auren permissions` send it |
 | `quit` | Stop the daemon |

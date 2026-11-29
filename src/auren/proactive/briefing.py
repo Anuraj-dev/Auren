@@ -5,8 +5,8 @@ When (`due`):
   FIRST_GAP without them: so working past 4 am doesn't bring one on mid-session;
 - when they are back after more than AWAY (4 hours), and the last briefing was more than AWAY ago.
 
-"Seen" is the away signal: the screen isn't locked (quiet.locked: the Omarchy shell's lock, the
-compositor's session lock, hyprlock, logind's LockedHint) while the daemon runs.
+"Seen" is the away signal: the screen isn't locked (quiet.locked: on Omarchy the shell's lock alone,
+else Hyprland's session lock, else logind's LockedHint) while the daemon runs.
 The last time they were seen is kept in the proactive record, so a suspended laptop, a powered-off one
 and a stopped daemon all count as time away, by the wall clock. Omarchy locks the screen after a few idle
 minutes, so a long time unlocked means someone is there.
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import time
 
 DAY_STARTS = 4                  # hours: before this it is still the day before
 FIRST_GAP = 3600.0              # seconds away before a new day's first sight brings a briefing
@@ -48,6 +49,26 @@ repeat it back."""
 def day(at: float) -> str:
     """The day `at` (epoch seconds) belongs to, local time, with days starting at DAY_STARTS."""
     return (dt.datetime.fromtimestamp(at) - dt.timedelta(hours=DAY_STARTS)).date().isoformat()
+
+
+def day_ends(when: dt.datetime) -> dt.datetime:
+    """When the day `when` belongs to ends: the next DAY_STARTS (4 am) on the local wall clock. It is made
+    from the local date and the time zone's own rules for that date (mktime), not from the offset in force
+    now, so it is right on the days the clocks change."""
+    wall = when.astimezone().replace(tzinfo=None) - dt.timedelta(hours=DAY_STARTS)
+    nxt = wall.date() + dt.timedelta(days=1)
+    at = time.mktime((nxt.year, nxt.month, nxt.day, DAY_STARTS, 0, 0, 0, 0, -1))
+    return dt.datetime.fromtimestamp(at).astimezone()
+
+
+def named(text: str, thing: str) -> bool:
+    """Does the briefing `text` name `thing` (a reminder's text)? Two thirds of its words (those of three
+    letters or more) are in it; a model may reword the rest."""
+    words = {w for w in re.findall(r"[a-z0-9]+", thing.lower()) if len(w) >= 3}
+    if not words:
+        return bool(thing.strip()) and thing.strip().lower() in text.lower()
+    have = set(re.findall(r"[a-z0-9]+", text.lower()))
+    return 3 * len(words & have) >= 2 * len(words)
 
 
 def due(state: dict, now: float) -> str | None:

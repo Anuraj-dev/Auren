@@ -8,7 +8,11 @@ command job's screen is read only until its exit is known.
   when first seen is told only if it started after the previous poll (or, with none, after the loop
   started): it ran between two polls. One that started earlier was likely waited for and told in the
   reply. An agent can be given more work and finish again: each time is told. A herdr-jobs.json that
-  can't be read or parsed (it is being rewritten) keeps the previous observation: nothing is forgotten.
+  can't be read or parsed (it is being rewritten) keeps the previous observation: nothing is forgotten,
+  and a poll where herdr or a pane couldn't be read doesn't count as one (`jobs_polled` stays), so a job
+  that ran meanwhile is still news next time. A job's name is in its text and in `job`, never in a key:
+  keys (the record's `jobs`, an event's key) carry a hash of it, so a name the engine hides (it holds a
+  saved secret) isn't written anyway.
 - Battery: under LOW percent while discharging, once per discharge (plugging in starts a new one).
 - Update: `auren update`'s status says one is available. It is found again on every poll until it has
   been said (the engine sets `update_said` when it is delivered), so a held alert is never lost; a status
@@ -19,6 +23,7 @@ Each event is an item for the queue: {"key", "kind", "text", "at"}. The key make
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -106,14 +111,18 @@ class Events:
             return []                             # unreadable now: keep what was seen
         seen: dict = state.setdefault("jobs", {})
         since = state.get("jobs_polled") or self.since
-        state["jobs_polled"] = now
-        keys = {f"{name}@{rec.get('started', 0)}": (name, rec) for name, rec in records.items() if isinstance(rec, dict)}
+        keys = {_key(name, rec): (name, rec) for name, rec in records.items() if isinstance(rec, dict)}
         for k in [k for k in seen if k not in keys]:
             del seen[k]                           # closed, or a new job took the name
-        if not keys:
-            return []
+        out: list[dict] = []
+        if self._job_events(keys, seen, since, now, out):
+            state["jobs_polled"] = now            # every job was read: the next poll looks from here
+        return out
+
+    def _job_events(self, keys: dict, seen: dict, since: float, now: float, out: list[dict]) -> bool:
+        """What finished, into `out`. False if herdr or a pane couldn't be read (try again next time)."""
         statuses = None
-        out = []
+        whole = True
         for key, (name, rec) in keys.items():
             before = seen.get(key)
             new = before is None and _started(rec) > since      # began and ended between two polls
@@ -121,7 +130,7 @@ class Events:
                 if statuses is None:
                     statuses = self._soft("herdr agents", self.statuses, None)
                     if statuses is None:
-                        return out                # herdr isn't answering: try again next time
+                        return False              # herdr isn't answering: try again next time
                 now_is = statuses.get(rec.get("pane_id", ""))
                 if now_is is None:
                     seen.pop(key, None)           # the agent is gone (its tab was closed)
@@ -135,6 +144,7 @@ class Events:
             elif before not in ("finished", "failed"):
                 text = self._soft("herdr screen", lambda r=rec: self.screen(r.get("pane_id", "")), None)
                 if text is None:
+                    whole = False
                     continue
                 m = list(EXIT.finditer(text))
                 if not m:
@@ -146,7 +156,7 @@ class Events:
                     said = (f"The {name} command has finished." if code == 0 else
                             f"The {name} command failed, with exit code {code}.")
                     out.append(item(f"job:{key}", "job", said, now, job=name, failed=code != 0))
-        return out
+        return whole
 
     # --- battery and update ------------------------------------------------------------------------
 
@@ -185,6 +195,11 @@ class Events:
             s = self._soft("update status", self.update, None)
             return isinstance(s, dict) and s.get("state") in ("current", "done")
         return False
+
+
+def _key(name: str, rec: dict) -> str:
+    """A job's key: a hash of its name and when it started (the name itself is never in a key)."""
+    return hashlib.sha256(f"{name}@{rec.get('started', 0)}".encode()).hexdigest()[:12]
 
 
 def _started(rec: dict) -> float:

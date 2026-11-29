@@ -10,7 +10,7 @@ receive data as described below. Auren has no separate telemetry or analytics se
 | AssemblyAI | Microphone audio while listening, plus up to 100 vocabulary terms drawn from built-ins, your custom words, bookmarks, app names, and project names |
 | Claude Code or Codex's model provider | Your transcript or typed request, conversation context, a compact machine profile, personal instructions, routines, and results of tools the model calls |
 | Claude Code or Codex's model provider, with memory on | The core of what Auren remembers (`core.md`, up to about 500 tokens) in every conversation, and what `memory_search` returns when the model looks something up (saved facts and redacted past exchanges). A saved secret's value is sent only when the model fetches it with `memory_secret` for a task, such as typing a Wi-Fi password into a page |
-| Claude Haiku (or Codex when Claude is at its usage limit), for the briefing, with memory and `proactive.briefing` on | One separate request per briefing, outside the conversation: the greeting, `core.md`, reminders and open loops due today, herdr job news, and machine problems (a low battery, an update ready, user services that failed). Codex gets it when the Claude call fails for any reason. Anything holding a saved secret's value is left out. Spoken reminders and alerts are written by Auren itself and send nothing |
+| Claude Haiku, for the briefing, with memory and `proactive.briefing` on | One separate request per briefing, outside the conversation, with no tools or MCP servers: the greeting, `core.md`, reminders and open loops due today, herdr job news, and machine problems (a low battery, an update ready, user services that failed). Nothing goes to Codex: when Claude fails or is at its limit, or the brain is on Codex, Auren builds a plain briefing itself and sends nothing. Anything holding a saved secret's value is left out, a job or failed service's name included. Spoken reminders and alerts are written by Auren itself and send nothing |
 | Selected model provider, when screen tools are used | Requested screenshots, including visible app and browser content |
 | Claude Code's model provider, for the full-access send judge | The last six conversation lines, the proposed message and destination, and a screenshot for a screen-based send |
 | GitHub | Release checks and source downloads; authentication uses `GH_TOKEN`, `GITHUB_TOKEN`, or an existing `gh` login when available. Browser setup downloads the Open Browser Use release from github.com/iFurySt/open-browser-use. The phone app asks api.github.com for the latest release when it opens (at most every 6 hours) and downloads its APK from there when you tap Update; these requests carry no account or pairing data |
@@ -82,7 +82,8 @@ With memory on, Auren can also speak first (Linux only): a reminder you set, a f
 battery, an update, and a short briefing. To do that it checks every 45 seconds whether the screen is
 locked, whether notifications are muted, whether a window is fullscreen and whether another app is using
 the microphone. Those checks stay on the PC. What it has already said is kept in `.proactive.json` in the
-memory folder. A reminder, alert or briefing that would say a saved secret's value is said plainly
+memory folder; job names in its keys are hashed, and a job name that holds a saved secret's value isn't
+written there at all. A reminder, alert or briefing that would say a saved secret's value is said plainly
 instead. What Auren says first joins the conversation: it is kept in `history.jsonl`, and the brain is told
 it with your next message, as it is told its own replies. Turn it off with `proactive.briefing = false` and
 `proactive.interrupts = false`; with memory off, none of it runs and nothing is sent.

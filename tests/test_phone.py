@@ -536,7 +536,7 @@ class _Ears:
     """Listening without a microphone or AssemblyAI: it hears `heard`."""
     heard = "what time is it"
 
-    def __init__(self, vocab, on_partial=None, source=None, on_level=None, on_end=None, audio=None):
+    def __init__(self, vocab, on_partial=None, source=None, on_level=None, on_end=None, audio=None, tag=False):
         self.audio, self.text, self.words, self.error = audio, "", 0, None
         self.quiet_seconds, self.held_seconds, self.cancelled = 0.0, 1.0, False
 
