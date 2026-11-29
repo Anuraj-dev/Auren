@@ -54,3 +54,13 @@ def _no_judge(monkeypatch):
     """No real Claude Code judge starts in tests: with none, every message asks (test_judge covers it)."""
     from auren.brain import judge
     monkeypatch.setattr(judge.Judge, "_spawn", lambda self: None)
+
+
+@pytest.fixture(autouse=True)
+def _own_memory(tmp_path_factory, monkeypatch):
+    """Tests never read or write the developer's own memory folder or history: both live in a temp folder."""
+    from auren import memory
+    d = tmp_path_factory.mktemp("state")
+    monkeypatch.setattr(memory, "ROOT", d / "memory")
+    monkeypatch.setattr(memory, "HISTORY_FILE", d / "history.jsonl")
+    return d

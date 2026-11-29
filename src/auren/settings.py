@@ -177,6 +177,18 @@ KEYS = [
         "Folders that hold your projects; empty: the usual ones that exist (~/Projects, ~/Code, ~/src, ...)"),
     Key("agents.default", "agents.default", "auto", _name,
         "Coding agent for big jobs: auto (Omarchy's default agent, else the first installed), or codex, claude, opencode, ..."),
+    Key("memory.enabled", "memory.enabled", True, _boolean,
+        "Remember things about you across conversations (false: Auren as it was, nothing read or saved; Linux only)"),
+    Key("memory.extract", "memory.extract", True, _boolean, "Pick up things worth remembering from conversations on its own (not used yet)"),
+    Key("proactive.briefing", "proactive.briefing", True, _boolean, "A short spoken summary at the first session of the day (not used yet)"),
+    Key("proactive.interrupts", "proactive.interrupts", True, _boolean,
+        "Speak up when an agent job finishes, a reminder is due or the battery runs low (not used yet)"),
+    Key("proactive.heartbeat", "proactive.heartbeat", False, _boolean,
+        "Now and then, ask the brain whether anything is worth saying (spends your Claude allowance; not used yet)"),
+    Key("proactive.heartbeat_minutes", "proactive.heartbeat_minutes", 30, _number(5, 240, whole=True),
+        "Minutes between heartbeat checks: 5 to 240"),
+    Key("proactive.daily_cap", "proactive.daily_cap", 3, _number(0, 20, whole=True),
+        "At most this many unprompted remarks a day: 0 to 20"),
 ]
 
 

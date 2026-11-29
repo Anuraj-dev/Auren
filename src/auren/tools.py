@@ -295,7 +295,7 @@ class Runtime:
             _call.reset(token)
         first = out[0] if isinstance(out, list) and out else out
         if isinstance(first, str) and first.startswith("error:"):     # the brain only says "it failed": keep why
-            log.warning("tool %s %s: %s", name, _loggable(args), first.splitlines()[0][:300])
+            log.warning("tool %s %s: %s", name, _loggable(args, name), first.splitlines()[0][:300])
         if not t.repeatable and not c.asked:
             s.acted = True
         return out if isinstance(out, list) else [out]
@@ -303,8 +303,9 @@ class Runtime:
     # --- socket ------------------------------------------------------------------------------
 
     def offered(self) -> list[str]:
-        """The tools the brain is offered: all but those of integrations that are off or missing."""
-        hidden = hidden_tools()
+        """The tools the brain is offered: all but those of integrations that are off or missing, and the
+        memory tools while memory is off."""
+        hidden = hidden_tools() | _memory_off()
         return [n for n in TOOLS if n not in hidden]
 
     def start(self) -> None:
@@ -345,6 +346,11 @@ class Runtime:
             self.socket.unlink()
 
 
+def _memory_off() -> frozenset[str]:
+    from . import memory
+    return frozenset() if memory.enabled() else memory.TOOLS
+
+
 def signature(name: str) -> inspect.Signature:
     """A tool's signature with its annotations resolved (for the MCP adapter's schemas)."""
     return inspect.signature(TOOLS[name].fn, eval_str=True)
@@ -364,9 +370,11 @@ def _run(fn, *args, **kwargs) -> str:
     return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
 
 
-def _loggable(args: dict) -> str:
-    """A failed call's arguments for the log, without what was typed or sent (it can be a password): its length only."""
-    shown = {k: f"<{len(v)} characters>" if k == "text" and isinstance(v, str) else v for k, v in args.items()}
+def _loggable(args: dict, name: str = "") -> str:
+    """A failed call's arguments for the log, without what was typed or sent (it can be a password): its length only.
+    A memory tool's are all left out the same way: they are what the user asked to keep."""
+    hide = name.startswith("memory_")
+    shown = {k: f"<{len(v)} characters>" if (k == "text" or hide) and isinstance(v, str) else v for k, v in args.items()}
     return json.dumps(shown, ensure_ascii=False)[:200]
 
 
@@ -1401,3 +1409,102 @@ def confirm_action(token: str) -> str:
     if len(outcomes) < len(tokens) or not all(o.ok for o in outcomes):
         lines.append("The ones after a failure were not run: look again and ask the user again.")
     return "\n".join(lines)
+
+
+# --- memory (memory/, decision 0004): offered only while memory is on --------------------------------
+
+def _memory(run: Callable[[], str]) -> str:
+    from . import memory
+    if not memory.enabled():
+        return memory.OFF
+    try:
+        return run()
+    except ValueError as e:
+        return f"error: {e}"
+
+
+@tool(repeatable=True)
+def memory_search(words: str) -> str:
+    """Search what you remember about the user: saved facts (preferences, people, projects, open loops)
+    and past conversations, best matches first. Use a few keywords ("sister name", "banking browser");
+    if nothing comes back, try other words. It never returns secrets: use memory_secret for those."""
+    def run() -> str:
+        from . import memory
+        hits = memory.open_index().search(words)
+        if not hits:
+            return "nothing found"
+        facts = [h for h in hits if h.kind == "fact"]
+        store = memory.open_store()
+        found = {f.id: f for f in store.facts()}
+        store.touch([found[h.id] for h in facts if h.id in found])
+        lines = [f"[{h.id}] ({h.file.removesuffix('.md')}) {h.text}" for h in facts]
+        lines += [f"[past conversation, {h.at}] {h.text}" for h in hits if h.kind == "exchange"]
+        return "\n".join(lines)
+    return _memory(run)
+
+
+@tool(repeatable=True)
+def memory_secret(name: str) -> str:
+    """One saved secret (a password, PIN or key) by its name ("router", "wifi"). Only call it when the task
+    at hand needs it, never say it aloud, and type a password straight into its field."""
+    def run() -> str:
+        from . import memory
+        st = memory.open_store()
+        found = st.secret(name)
+        if found is None:
+            names = st.secret_names()
+            return f"no secret called {name!r}" + (f"; saved ones: {', '.join(names)}" if names else "; none are saved")
+        return found.text.split(":", 1)[1].strip()
+    return _memory(run)
+
+
+@tool()
+def memory_save(text: str, where: str = "core", name: str = "") -> str:
+    """Remember something about the user, when they ask you to ("remember that ..."). where: "core" (who
+    they are, how they like things done, their current focus: always in your mind), "prefs" (other
+    preferences), "loops" (things to follow up on), "people" or "projects" (name: the person or project),
+    or "secrets" (a password or key: name is what it's for, text the secret itself). Write text as a short
+    fact in the third person ("Prefers Zen for work")."""
+    def run() -> str:
+        from . import memory
+        f = memory.open_store().save(text, where, name)
+        return f"saved a secret called {f.name!r}" if f.secret else f"saved [{f.id}] in {f.file.removesuffix('.md')}"
+    return _memory(run)
+
+
+@tool()
+def memory_forget(what: str) -> str:
+    """Forget a saved fact or secret, when the user asks: an id from memory_search ("3f9a2c"), or words
+    that are in it (a secret: its name). If several match, it lists them: call again with the id."""
+    def run() -> str:
+        from . import memory
+        st = memory.open_store()
+        hits = st.find(what, secrets=True)
+        if not hits:
+            return "nothing saved matches that"
+        if len(hits) > 1:
+            return "several match, call again with one id:\n" + "\n".join(
+                f"[{f.id}] secret {f.name!r}" if f.secret else f"[{f.id}] {f.text}" for f in hits[:10])
+        st.remove(hits[0])
+        return f"forgot the secret {hits[0].name!r}" if hits[0].secret else f"forgot: {hits[0].text}"
+    return _memory(run)
+
+
+@tool()
+def memory_pin(what: str, pinned: bool = True) -> str:
+    """Keep a fact always in mind ("always remember ..."): an id from memory_search, or the fact itself,
+    which is saved if it isn't yet. pinned=False unpins it (it stays saved)."""
+    def run() -> str:
+        from . import memory
+        st = memory.open_store()
+        hits = st.find(what)
+        if len(hits) > 1:
+            return "several match, call again with one id:\n" + "\n".join(f"[{f.id}] {f.text}" for f in hits[:10])
+        if not hits:
+            if not pinned:
+                return "nothing saved matches that"
+            f = st.save(what, "core", pinned=True)
+            return f"saved and pinned [{f.id}]"
+        f = st.pin(hits[0], pinned)
+        return f"pinned [{f.id}]" if pinned else f"unpinned [{f.id}]"
+    return _memory(run)

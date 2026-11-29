@@ -1,5 +1,5 @@
 """The brain's instructions: Auren's rules (those of missing integrations left out), the laptop facts
-(system profile), the user's own instructions (~/.config/auren/instructions.md) and routines."""
+(system profile), what it remembers about the user (when memory is on), the user's own instructions (~/.config/auren/instructions.md) and routines."""
 
 from ..config import CONFIG_DIR, MAC, ROUTINES_DIR
 
@@ -94,8 +94,27 @@ def routines() -> str:
     return "# Routines (the user's saved workflows)\n\n" + "\n\n".join(f.read_text().strip() for f in files)
 
 
+MEMORY = """# Memory
+
+What you know about the user from earlier conversations:
+{core}
+
+- Before saying you don't know something about the user (their people, preferences, projects, what you talked about before), look it up with memory_search, rewording once if nothing comes back.
+- When the user says to remember something, save it with memory_save right away and just say "Got it." "Forget that" is memory_forget; "always keep in mind ..." is memory_pin.
+- Never say a secret (a password, code or key) aloud or show it. Fetch one with memory_secret only when the task at hand needs it, and type a password straight into its field."""
+
+
+def memory() -> str:
+    """The core and the memory rules, or nothing at all when memory is off."""
+    from .. import memory as mem
+    if not mem.enabled():
+        return ""
+    from ..memory import core
+    return MEMORY.format(core=core.render(mem.open_store()) or "- Nothing saved yet.")
+
+
 def system_prompt(static_context: str, active: set[str] | None = None) -> str:
-    return "\n\n".join(x for x in (rules(active), static_context, user_instructions(), routines()) if x)
+    return "\n\n".join(x for x in (rules(active), static_context, memory(), user_instructions(), routines()) if x)
 
 
 APPROVALS = {

@@ -1,0 +1,37 @@
+"""The core: what is always in the prompt, read from core.md and kept within a token budget.
+
+Pinned facts come first, then the others, most recently used or saved first, until the budget is
+spent. What doesn't fit stays in core.md and can still be found with memory_search.
+"""
+
+from __future__ import annotations
+
+from .store import Fact, Store
+
+BUDGET = 500            # tokens
+
+
+def tokens(text: str) -> int:
+    """A cheap estimate: about four characters a token for English."""
+    return (len(text) + 3) // 4
+
+
+def picked(store: Store, budget: int = BUDGET) -> list[Fact]:
+    facts = store.facts(["core.md"])
+    pinned = [f for f in facts if f.pinned]
+    rest = sorted((f for f in facts if not f.pinned),
+                  key=lambda f: f.fields.get("used") or f.fields.get("saved") or "", reverse=True)
+    out, spent = [], 0
+    for f in pinned + rest:
+        cost = tokens(f"- {f.text}\n")
+        if spent + cost > budget:
+            if f.pinned:
+                continue        # a long pinned fact doesn't push out the shorter ones after it
+            break
+        out.append(f)
+        spent += cost
+    return out
+
+
+def render(store: Store, budget: int = BUDGET) -> str:
+    return "\n".join(f"- {f.text}" for f in picked(store, budget))

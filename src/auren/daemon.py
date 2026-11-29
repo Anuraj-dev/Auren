@@ -49,13 +49,13 @@ import threading
 import time
 from dataclasses import dataclass
 
-from . import notice
+from . import memory, notice
 from .brain import Brain, BrainError, Interrupted
 from .config import LOCK, MAC, RUNTIME_DIR, SOCKET, STATE_DIR, STATE_FILE, TOOLS_SOCKET
 from .ears import Listening, vocabulary
 from .live import Level, describe, notice_kind
 from .profile import Profile
-from .safety import LEVELS, TOKEN_TTL, parse_answer
+from .safety import LEVELS, TOKEN_TTL, WIPE, parse_answer
 from .settings import BY_FLAT as SETTING_KEYS
 from .settings import load as load_settings
 from .settings import save as save_settings
@@ -77,9 +77,20 @@ VOICE_RETRY = (30, 60, 120, 300, 600)
 RESTART_EXIT = 75        # macOS: the daemon restarts itself to turn on a permission (the launch agent starts it again)
 ALREADY_SENT = 2         # seconds after a send by itself (of something heard) in which the talk key does nothing
 # Said on its own, these start a fresh conversation instead of going to the brain.
+# "Clear your memory" isn't one of them any more: with memory (memory/) it sounds like a wipe.
 FORGET = re.compile(r"^\W*(?:(?:ok(?:ay)?|hey|auren)\W+)*(?:start (?:fresh|over|a new conversation)|new conversation|"
-                    r"forget (?:everything|all that|it all|our conversation)|clear (?:your|the) memory|reset (?:yourself|the conversation))"
+                    r"forget (?:everything|all that|it all|our conversation)|reset (?:yourself|the conversation))"
                     r"\W*(?:please)?\W*$", re.I)
+# Said on its own, these turn memory on or off (memory.enabled): "turn off your memory", "turn your memory
+# back on", "memory off". Never sent to the brain.
+MEMORY_TOGGLE = re.compile(r"^\W*(?:(?:ok(?:ay)?|hey|auren)\W+)*(?:please\W+)?(?:"
+                           r"(?:turn|switch)\W+(?:back\W+)?(?P<a>on|off)\W+(?:your|the)\W+memory|"
+                           r"(?:turn|switch)\W+(?:your|the)\W+memory\W+(?:back\W+)?(?P<b>on|off)|"
+                           r"(?:(?:your|the)\W+)?memory\W+(?P<c>on|off))"
+                           r"\W*(?:please)?\W*$", re.I)
+# Deletes the memory folder, after asking: always, at every approval level.
+MEMORY_WIPE = re.compile(r"^\W*(?:(?:ok(?:ay)?|hey|auren)\W+)*(?:please\W+)?(?:wipe|erase|delete)\W+(?:all\W+(?:of\W+)?)?"
+                         r"(?:your|the)\W+memory(?:\W+(?:about|of)\W+me)?\W*(?:please)?\W*$", re.I)
 
 
 # A request with more than one part ("close it and open Spotify"): after a yes to one part, the brain must go on.
@@ -526,6 +537,8 @@ class Daemon:
             claude["model"] = new["brain.claude_model"]
         if claude:
             asyncio.create_task(self._set_claude(**claude))
+        elif new.get("memory.enabled", True) != old.get("memory.enabled", True):
+            asyncio.create_task(self._forget_quietly())    # the prompt and the tools change: Claude starts again
         elif new["brain"] != old["brain"]:
             asyncio.create_task(self._warm())
         if any(new.get(k) != old.get(k) for k in PHONE_KEYS):
@@ -704,11 +717,60 @@ class Daemon:
 
     async def _forget_quietly(self) -> None:
         async with self.busy:
-            self._fresh()
-            await self._restart_brain(self.brain.forget)
-            log.info("fresh conversation")
-            self._history({"at": time.time(), "source": "forget", "transcript": "", "reply": "(fresh conversation)",
-                           "tools": [], "brain": self._brain_name()})
+            await self._start_over()
+
+    async def _start_over(self, why: str = "fresh conversation") -> None:
+        """A fresh conversation, Claude started again (the lock is held): after a change to what it's told."""
+        self._fresh()
+        await self._restart_brain(self.brain.forget)
+        log.info(why)
+        self._history({"at": time.time(), "source": "forget", "transcript": "", "reply": f"({why})",
+                       "tools": [], "brain": self._brain_name()})
+
+    async def set_memory(self, on: bool, turn: Turn | None = None, say: bool = True) -> str:
+        """Turn memory on or off ("turn off your memory", auren memory off): config.toml is changed, and Claude
+        starts again after the answer in progress, since its prompt and tools change. The files are kept."""
+        if MAC:
+            reply = "Memory only works on Linux for now."
+        elif self.settings.get("memory.enabled", True) == on:
+            reply = f"My memory is already {'on' if on else 'off'}."
+        else:
+            async with self.busy:
+                if not self.listening:
+                    self.set_state("thinking", f"Turning memory {'on' if on else 'off'}…")
+                self._save({"memory.enabled": on})
+                await self._start_over(f"memory {'on' if on else 'off'}, fresh conversation")
+            reply = ("Okay, memory's on." if on else
+                     "Okay, memory's off. I won't remember or look up anything until you turn it back on.")
+        if say and not self.listening:
+            await self._say(reply, turn)
+        elif not self.listening:
+            self.idle()
+        return reply
+
+    async def ask_wipe(self, text: str, source: str, heard_s: float | None = None, turn: Turn | None = None) -> None:
+        """"Wipe your memory": asked first at every approval level, Full access too. A yes deletes the
+        memory folder; Claude then starts again without the old core."""
+        t0 = time.perf_counter()
+        async with self.busy:
+            n = self.tools.new_turn(SESSION, said=text)
+            if MAC:
+                reply = "Memory only works on Linux for now."
+            elif not memory.ROOT.exists():
+                reply = "There's nothing in my memory to wipe."
+            else:
+                def wipe() -> str:
+                    memory.open_store().wipe()
+                    log.info("memory wiped")
+                    if memory.enabled():         # the old core is in Claude's prompt: it starts again, after this answer
+                        self.loop.call_soon_threadsafe(lambda: asyncio.create_task(self._forget_quietly()))
+                    return "wiped the memory folder"
+
+                reply = "Wipe everything I remember about you? This can't be undone."
+                self.tools.confirmations.request(SESSION, n, reply, wipe, kinds={WIPE},
+                                                 say=lambda result: "Done. My memory of you is wiped.")
+                self._request = "wipe your memory"        # one step: the yes is answered without the brain
+            await self._finish_answer(text, source, heard_s, t0, reply, [], turn)
 
     async def release(self) -> str:
         session, self.listening = self.listening, None
@@ -791,6 +853,12 @@ class Daemon:
         try:
             if source != "phone-share" and FORGET.match(text):
                 await self.forget(turn=turn)
+                return
+            if source != "phone-share" and (m := MEMORY_TOGGLE.match(text)):
+                await self.set_memory((m["a"] or m["b"] or m["c"]).lower() == "on", turn=turn)
+                return
+            if source != "phone-share" and MEMORY_WIPE.match(text):
+                await self.ask_wipe(text, source, heard_s, turn=turn)
                 return
             async with self.busy:                          # one request at a time; later ones wait
                 # A plain yes or no to what it just asked is read here, not by the brain: the user's own words

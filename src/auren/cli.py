@@ -4,6 +4,7 @@
   auren setup                 # set Auren up for you: talk keys, bar plugin, API key, voice, services
   auren doctor                # what works on this machine, and how to fix what doesn't
   auren config                # settings (~/.config/auren/config.toml): show, get, set, edit
+  auren memory                # what Auren remembers about you: on, off, status, show, path
   auren voice-model           # download the voice model and its four voices (auren setup runs this)
   auren phone pair            # pair the phone app (also: auren phone devices, auren phone revoke <id>)
   auren update                # check for a newer version, and install it if you say so
@@ -170,6 +171,7 @@ def main() -> None:
     sub.add_parser("config").add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("voice-model")
     sub.add_parser("vocab").add_argument("args", nargs=argparse.REMAINDER)
+    sub.add_parser("memory").add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("update").add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("browser", add_help=False).add_argument("args", nargs=argparse.REMAINDER)
     sub.add_parser("phone", add_help=False).add_argument("args", nargs=argparse.REMAINDER)
@@ -219,6 +221,9 @@ def main() -> None:
     if a.cmd == "vocab":
         from .vocab import main as vocab_main
         return vocab_main(a.args)
+    if a.cmd == "memory":
+        from .memory.cli import main as memory_main
+        return memory_main(a.args)
     if a.cmd == "browser":
         from .browser_cli import main as browser_main
         return browser_main(a.args)
