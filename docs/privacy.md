@@ -9,6 +9,7 @@ receive data as described below. Auren has no separate telemetry or analytics se
 |---|---|
 | AssemblyAI | Microphone audio while listening, plus up to 100 vocabulary terms drawn from built-ins, your custom words, bookmarks, app names, and project names |
 | Claude Code or Codex's model provider | Your transcript or typed request, conversation context, a compact machine profile, personal instructions, routines, and results of tools the model calls |
+| Claude Code or Codex's model provider, with memory on | The core of what Auren remembers (`core.md`, up to about 500 tokens) in every conversation, and what `memory_search` returns when the model looks something up (saved facts and redacted past exchanges). A saved secret's value is sent only when the model fetches it with `memory_secret` for a task, such as typing a Wi-Fi password into a page |
 | Selected model provider, when screen tools are used | Requested screenshots, including visible app and browser content |
 | Claude Code's model provider, for the full-access send judge | The last six conversation lines, the proposed message and destination, and a screenshot for a screen-based send |
 | GitHub | Release checks and source downloads; authentication uses `GH_TOKEN`, `GITHUB_TOKEN`, or an existing `gh` login when available. Browser setup downloads the Open Browser Use release from github.com/iFurySt/open-browser-use. The phone app asks api.github.com for the latest release when it opens (at most every 6 hours) and downloads its APK from there when you tap Update; these requests carry no account or pairing data |
@@ -38,6 +39,7 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 |---|---|
 | `~/.config/auren/` | API key file, settings, vocabulary, instructions, routines, and UI preferences |
 | `~/.local/state/auren/history.jsonl` | Transcripts, replies, tool names, timings, and brain used |
+| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt |
 | `~/.local/state/auren/daemon.log` | Activity, failures, questions, and diagnostic details |
 | `~/.local/state/auren/jobs/` | Shell job output |
 | `~/.local/state/auren/herdr-jobs.json` | Jobs Auren created in herdr |
@@ -46,6 +48,22 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 | `~/.cache/auren/profile-static.json` | Cached machine profile |
 | `~/.cache/auren/source/` | The updater's source checkout |
 | `$XDG_RUNTIME_DIR/auren/` | Current state, captions, confirmations in process memory, sockets, and brain working files |
+
+### Memory
+
+Memory is on by default on Linux and not available on macOS yet. Auren saves a fact when you ask it to
+("remember that I use Zen for work") and looks things up when it needs them; it doesn't save anything
+from a conversation on its own yet. `secrets.md` is never indexed, never searched and never put in the
+prompt, past exchanges that mention passwords, keys or tokens are left out of the index, and a search
+result that holds a saved secret's value is dropped. The arguments of memory tools are not written to
+`daemon.log`, and `history.jsonl` records only their names.
+
+- **Off:** say "turn off your memory" (or `auren memory off`, or `memory.enabled = false`). Nothing is read
+  or written in the memory folder, and the prompt and tools are what they were without memory. The files
+  stay; "turn your memory back on" uses them again. Either way Claude restarts with a fresh conversation.
+- **Wipe:** say "wipe your memory". Auren asks first, at every approval level, then deletes
+  `~/.local/state/auren/memory/`. It does not delete `history.jsonl`. You can also delete the folder
+  yourself, or edit or delete any of its files; the index follows the files.
 
 History and daemon/job logs have **no automatic expiry or rotation**. The panel reads recent history
 to show the last exchange and daily counts. `auren-ctl forget` resets model conversation and pending

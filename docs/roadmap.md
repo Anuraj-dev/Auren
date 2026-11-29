@@ -19,6 +19,8 @@ Auren targets voice-driven tasks on an Omarchy desktop. The first release is v0.
 - A preview on Apple Silicon Macs.
 - An Android phone remote over Wi-Fi or Tailscale: hold-to-talk and hands-free conversation, typed
   requests, answers and Stop, brain settings, an inbox for what Auren sends, and the share sheet.
+- Memory on Linux, phase 1: facts saved when you ask, searched when needed, a core always in mind,
+  secrets kept apart, and "turn off your memory" / "wipe your memory" ([decision 0004](decisions/0004-memory.md)).
 
 ## Planned
 
@@ -30,6 +32,8 @@ These are ideas for future work, not promises for a particular release:
 - Completion alerts for background agent jobs.
 - User-installed mascots without edits to the shipped QML.
 - History retention controls and a more restrictive read-only approval mode.
+- The rest of memory ([plan](plans/memory.md)): facts picked up from conversations on their own, a Memory
+  page in the panel, imports, and a daily briefing.
 - Browser control in standalone web-app windows.
 - The phone remote on macOS, and a Homebrew tap for the Mac.
 
