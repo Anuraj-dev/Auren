@@ -162,3 +162,15 @@ def test_no_proactive_loop_runs_and_its_record_is_never_made(tmp_path, monkeypat
     assert record.load()[0] == record.fresh()
     assert not record.save(record.fresh(), memory.generation())
     assert not record.path().exists()
+
+
+def test_the_imports_refuse_and_create_nothing(tmp_path, capsys):
+    from auren.memory import cli as memory_cli
+    memory.HISTORY_FILE.write_text('{"at": 1, "transcript": "remember that I like tea", "reply": "Okay."}\n')
+    (tmp_path / "vault").mkdir()
+    (tmp_path / "vault/note.md").write_text("- Likes tea #home\n")
+    off()
+    for args in (["history"], ["history", "--preview"], ["obsidian", str(tmp_path / "vault"), "--tag", "home"]):
+        assert memory_cli.main(["import", *args]) == 1
+    assert "Memory is off" in capsys.readouterr().err
+    assert not [p.name for p in memory.ROOT.parent.iterdir() if p.name.startswith(memory.ROOT.name)]

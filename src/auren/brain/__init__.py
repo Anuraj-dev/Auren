@@ -424,6 +424,12 @@ class Brain:
                 yield ("switch", f"Claude's limit is reached ({str(e)[:120]}); using Codex for now")
         yield from self.backup.ask(transcript)
 
+    @property
+    def starts_fresh(self) -> bool:
+        """Will Claude's next answer begin a fresh conversation (its context grew past MAX_CONTEXT)?"""
+        return (not self.using_backup and self.primary.proc is not None
+                and getattr(self.primary, "context_tokens", 0) > MAX_CONTEXT)
+
     def warm(self) -> None:
         """Match the Claude process to the mode: start it now if it will answer (so the first answer isn't
         slow), stop it in codex mode (it would only hold memory). Call it between answers."""

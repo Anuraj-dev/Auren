@@ -1,14 +1,15 @@
 """The core: what is always in the prompt, read from core.md and kept within a token budget.
 
 Pinned facts come first, then the others, most recently used or saved first, until the budget is
-spent. What doesn't fit stays in core.md and can still be found with memory_search. A fact that holds a
-secret's value (copied into core.md by hand, say) is left out. The secrets and the core are read holding
+spent. A fact unused for 90 days has aged out (age.py). What doesn't fit, or aged out, stays in core.md
+and can still be found with memory_search. A fact that holds a secret's value (copied into core.md by hand, say) is left out. The secrets and the core are read holding
 the files' lock shared (store.reading), so a secret saved meanwhile isn't missed, and nothing is read if
 memory is off by then, or was switched or wiped since the request began (its generation, `gen`).
 """
 
 from __future__ import annotations
 
+from . import age
 from .store import Fact, Store, reading
 
 BUDGET = 500            # tokens
@@ -30,7 +31,7 @@ def picked(store: Store, budget: int = BUDGET, gen: int | None = None) -> list[F
         if not memory.enabled() or (gen is not None and memory.generation() != gen):
             return None
         guard = store.guard()
-        facts = [f for f in store.facts(["core.md"]) if not guard.holds(f.text)]
+        facts = age.fresh([f for f in store.facts(["core.md"]) if not guard.holds(f.text)])
     pinned = [f for f in facts if f.pinned]
     rest = sorted((f for f in facts if not f.pinned),
                   key=lambda f: f.fields.get("used") or f.fields.get("saved") or "", reverse=True)
