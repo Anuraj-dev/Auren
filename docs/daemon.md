@@ -96,39 +96,45 @@ What it says:
   finished, or a command job finished or failed. Auren compares its own `herdr-jobs.json` with what it
   last saw. A job already over when first seen says nothing, unless it started after the loop did (one that
   started and ended between two polls is told). A `herdr-jobs.json` that can't be read, or is half written,
-  changes nothing. The battery is under 15% while
+  changes nothing, and a poll where herdr or a pane couldn't be read doesn't count, so a job that ran
+  meanwhile is still told. A job's name is never in a key on disk: keys hold a hash of it. The battery is
+  under 15% while
   discharging: once per discharge. An Auren update is ready: once per version.
 - **The briefing** (`proactive.briefing`). It comes at the first sight of the user on a new day and when
   they are back after more than 4 hours away. It is 15 to 20 seconds, at most about 60 words. It holds a
   greeting, what is due today, jobs since the last briefing, and machine problems (battery, an update,
-  failed user services). One Claude Haiku call writes it, outside the conversation, or Codex when the
-  Claude call fails for any reason. If neither answers, or the one written holds a saved secret's value, a
-  plain one is built from the same facts. Codex runs with `--ignore-user-config`, and each MCP server in the
-  system config is turned off with `-c mcp_servers.<name>.enabled=false`. Each call runs in its own process
-  group, killed whole on Stop or after 60 seconds. A briefing held back by the quiet rules for 3 hours is
-  dropped. "What's up", "brief
+  failed user services). One Claude Haiku call writes it, outside the conversation, with no tools, no MCP
+  servers and none of the user's Claude settings; the facts go in on stdin from a temporary file. No other
+  model is tried: if Claude isn't installed, fails or is at its usage limit, if the brain is in `codex`
+  mode or Codex is standing in, or if the one written holds a saved secret's value, a plain one is built
+  from the same facts. Each call runs in its own process group, killed whole (even after its leader has
+  exited) on Stop, at the end of the call or after 60 seconds. A briefing kept for later is checked for
+  secrets again before it is said. A briefing consumes the reminders it names; the plain one names them
+  all. A briefing held back by the quiet rules for 3 hours is dropped. "What's up", "brief
   me" or "give me the status", said on its own, asks for it now (`daemon.BRIEF`). Stop stops that call
   only, not a briefing the loop is writing. Without memory or with briefings off, these go to the brain as
   before.
 - **The heartbeat** (`proactive.heartbeat`, off by default: it spends your Claude allowance unprompted).
   Every `proactive.heartbeat_minutes` (30), the first one that long after the daemon starts, one Claude
-  Haiku call (Codex when it fails) is shown the time, `core.md`, the open loops and the recent events,
+  Haiku call (never Codex) is shown the time, `core.md`, the open loops and the recent events,
   and answers either nothing or one short remark. Most of the time it is nothing, and Auren stays silent.
   A remark waits for quiet like anything else. At most `proactive.daily_cap` (3) remarks are heard a day,
   days starting at 4 am, and once they are heard no call is made until the next day. A beat that comes
-  while Auren is busy or a quiet rule holds is put off without a call and tried again every minute. While
-  both brains are limited it skips its turn. A loop, an event or a line of the core that holds a saved
+  while Auren is busy or a quiet rule holds is put off without a call and tried again every minute. When
+  the Claude call fails or is at its limit, or the brain is on Codex, it skips that beat and says nothing. A loop, an event or a line of the core that holds a saved
   secret's value is left out of the call, and a remark that holds one is dropped; a remark is checked again
   just before it is said. It is delivered like the rest: marked as it starts to be heard, and put
   back on the talk key or a quiet rule, so only a remark heard counts toward the cap. It is also dropped if memory was turned off, switched off and on, or wiped
   after it was written, or the heartbeat turned off. Turning the heartbeat or memory off during a call
   stops the call and waits for it to end. Its own module is `src/auren/proactive/heartbeat.py`.
 
-The away signal is the screen lock. Every 45 seconds the loop checks whether the screen is locked. On
-Omarchy it asks the shell's lock plugin (`omarchy-shell lock isLocked`), then the compositor
-(`hyprctl -j monitors`: a monitor blocked by `LOCK` is locked, whichever locker holds it). Elsewhere it
-looks for hyprlock, then logind's `LockedHint`. If Omarchy is installed but neither of its sources answers,
-the lock counts as unknown. While it isn't, the user counts as there. The last time
+The away signal is the screen lock. Every 45 seconds the loop checks whether the screen is locked, from
+one source. On Omarchy (`omarchy-shell` installed) it is the shell's lock plugin
+(`omarchy-shell lock isLocked`) alone: if that can't be read, the lock is unknown. Otherwise, under
+Hyprland (`HYPRLAND_INSTANCE_SIGNATURE` set), it is the compositor (`hyprctl -j monitors`: a monitor
+blocked by `LOCK` is locked, whichever locker holds it; a monitor without that field is unknown).
+Elsewhere it is logind's `LockedHint` for the session (`yes` locked, `no` unlocked). Unknown counts as
+quiet and as not seen. While the screen is unlocked, the user counts as there. The last time
 they were seen is kept on disk, so a suspend, a shutdown or a stopped daemon all count as time away. Omarchy
 locks the screen after a few idle minutes. Days start at 4 am. The day's first briefing also needs an
 hour away, so working past 4 am doesn't bring one.
@@ -144,20 +150,27 @@ seconds. It also keeps quiet when:
   meters;
 - the screen is locked.
 
-A check that fails counts as quiet, and is logged once. A do-not-disturb switch that isn't installed
+A check that fails counts as quiet, and is logged once. One that has failed without a break for 30
+minutes is logged again and shown as `proactivePaused` ("proactive paused: screen locked failing") in
+`state.json` and `auren-ctl status`, until it works again. A do-not-disturb switch that isn't installed
 can't be on. The rules are asked again once a briefing is written, and the microphone and the lock are
-watched every second while it speaks: either one coming on stops it. "What's up" ignores these rules.
+asked side by side every second while it speaks: the first to come on stops it, without waiting for the
+other. "What's up" ignores these rules and works while paused.
 
 How it speaks. Everything waiting is said as one utterance ("Two things. ..."), reminders first, up to
 four items ("And 2 more."); the rest waits for the next one. A reminder or alert that holds a saved
 secret's value is said plainly ("A reminder you set is due."). It is spoken with the normal voice and
-bubble, holding the answer lock like a reply, so a request asked meanwhile waits for it. A request is never
-interrupted. Delivery is at most once: what is said is written to `.proactive.json` as it starts, so a
-crash mid-sentence doesn't say it again. If it can't start, or the talk key or a quiet rule cuts it off,
-it is put back and said later; Stop counts it as heard. A wipe, or memory turned off, between writing it
-and saying it means it isn't said. It is kept in `history.jsonl` like a reply, with
+bubble, holding the answer lock like a reply, so a request asked meanwhile waits for it (so does
+`auren-ctl say`). A request is never interrupted. Delivery is at most once: what is said is written to
+`.proactive.json` before any audio plays, so a daemon that crashes after that, even before a word, counts
+it as heard and doesn't say it again. If the talk key or a quiet rule cuts it off, or it fails before any
+audio, the mark is undone before the lock is let go, and it is said later; Stop counts it as heard. "What's
+up" is delivered the same way. A wipe, or memory turned off, between writing it and saying it means it
+isn't said. Once its audio starts (or its bubble shows) it is kept in `history.jsonl` like a reply, with
 `source: "proactive"` (a line cut off and said again appears twice). The brain is told what was said with
-the next message.
+the next message. Each utterance has its own stop flag, so a Stop or talk key that comes before its audio
+starts still stops it; turning the loop off mid-sentence stops the voice and goes back to idle. With the
+voice off, Stop and the talk key end a proactive bubble at once; a reply's bubble keeps its reading time.
 
 ## Running it
 

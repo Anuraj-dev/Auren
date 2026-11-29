@@ -10,13 +10,14 @@ what is waiting as one utterance (`host.speak_proactive`), which the daemon spea
 a reply. A briefing is written first (a one-off model call), and the quiet rules are asked again after
 it, just before speaking.
 
-Delivery is at most once. What an utterance names is marked delivered when it starts to be heard (the
-first sentence's audio, or the bubble showing), and the mark is written then, so a daemon that dies
-mid-sentence doesn't say it again. Stop counts as heard (dismissed). A press of the talk key, a quiet
-rule that comes on while it speaks (the lock, the mic), or a failure before any of it was heard undoes
-the mark and puts it back in the queue. Items past what one utterance names ("And one more.") stay
-queued. Each item's kind is checked against its setting when it is said, so turning interrupts off
-leaves a briefing free to go and the reverse.
+Delivery is at most once. What an utterance names is marked delivered, and the mark written, holding the
+daemon's lock just before any of its audio is played, so a daemon that dies while it is said never says it
+again. Stop counts as heard (dismissed). A press of the talk key, a quiet rule that comes on while it
+speaks (the lock, the mic), or a failure before any audio played undoes the mark, still holding the lock,
+and puts it back in the queue; a daemon that dies between the mark and the undo has had it heard. Items
+past what one utterance names ("And one more.") stay queued, and a briefing consumes only the reminders it
+names. Each item's kind is checked against its setting when it is said, so turning interrupts off leaves
+a briefing free to go and the reverse.
 
 Nothing blocking runs on the event loop: the record, memory and the probes are read in worker threads,
 which the engine tracks, so `close()` returns only after every one of them is done. The record's lock is
@@ -71,7 +72,8 @@ class Brief:
     items: list[dict]
     at: float
     gen: int
-    keys: frozenset = field(default_factory=frozenset)
+    keys: frozenset = field(default_factory=frozenset)      # what was waiting when it was written
+    said: dict = field(default_factory=dict)                # what it names (compose): reminder ids, news keys
 
 
 class Proactive:
@@ -81,9 +83,7 @@ class Proactive:
         self.host, self.clock = host, clock
         self.quiet = quiet or Quiet()
         self.events = events or Events(since=clock())
-        s = host.settings
-        self.oneoff = oneoff or OneOff(claude_model="haiku", codex_model=s.get("brain.codex_model", "gpt-6-luna"),
-                                       codex_effort="low")
+        self.oneoff = oneoff or OneOff(claude_model="haiku")
         self.failed = failed
         self._lock = threading.Lock()           # the record and the queue, for work in memory only
         self._collecting = threading.Lock()     # one collect at a time
@@ -97,8 +97,9 @@ class Proactive:
         self._next_quiet = 0.0
         self._clear_since: float | None = None
         self._saved_present = 0.0
-        self._composed: tuple[str, str, float, frozenset, int] | None = None
+        self._composed: tuple[str, str, float, frozenset, int, dict] | None = None
         self._closed = False
+        self._paused: str | None = None         # "proactive paused: <probe> failing", while one is
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="proactive")
         self._work: set[concurrent.futures.Future] = set()
         self._auto: Call | None = None          # the automatic briefing's call, while it is written
@@ -137,6 +138,7 @@ class Proactive:
         every worker thread has finished. Nothing is written after it."""
         self._closed = True
         self.oneoff.stop()
+        self.quiet.close()
         if task is not None and not task.done():
             task.cancel()
             try:
@@ -185,10 +187,17 @@ class Proactive:
             return memory.open_store().guard()
 
     def _safe(self, it: dict, guard) -> dict:
-        """The item, with its text replaced by a plain one if it holds a saved secret's value."""
-        if guard is not None and guard.holds(it.get("text", "")):
-            return {**it, "text": GENERIC.get(it["kind"], "Something needs you.")}
-        return it
+        """The item, with its text replaced by a plain one if it, or any of what it carries (a job's name),
+        holds a saved secret's value; what carries one is left out. (Keys hold no names: events.py hashes
+        them.)"""
+        if guard is None:
+            return it
+        held = [k for k, v in it.items() if k not in ("key", "kind") and isinstance(v, str) and guard.holds(v)]
+        if not held:
+            return it
+        out = {k: v for k, v in it.items() if k not in held or k == "text"}
+        out["text"] = GENERIC.get(it["kind"], "Something needs you.")
+        return out
 
     # --- collecting (in a worker thread) ------------------------------------------------------------------
 
@@ -263,12 +272,13 @@ class Proactive:
                 if k in snapshot:
                     self.state[k] = snapshot[k]
             said = {r.get("key") for r in self.state.get("recent", []) if r.get("said")}
-            plain = {e["key"]: self._safe(e, guard)["text"] for e in found}     # the record is on disk too
-            self.state["recent"] = [{**r, "said": r.get("said") or r.get("key") in said,
-                                     "text": plain.get(r.get("key"), r.get("text"))}
+            plain = {e["key"]: self._safe(e, guard) for e in found}     # the record is on disk too
+            self.state["recent"] = [{**plain.get(r.get("key"), r), "said": r.get("said") or r.get("key") in said}
                                     for r in snapshot.get("recent", [])]
             count = len(self.queue)
             for e in found:
+                if e["kind"] == "update" and e.get("version") == self.state.get("update_said"):
+                    continue                              # said meanwhile (a briefing): not news any more
                 if self.interrupts_on:
                     self.queue.add(self._safe(e, guard))
             self.queue.drop(lambda it: it["key"] not in stale)
@@ -293,10 +303,12 @@ class Proactive:
 
     # --- delivery marks (in worker threads) ---------------------------------------------------------------
 
-    def mark(self, items: list[dict], now: float, gen: int, briefed: bool = False) -> dict | None:
-        """They are being heard: reminders are marked fired, an update as said, a briefing marks the day and
-        every recent event, and they leave the queue; written at once. Returns what undo() needs to put it
-        all back, or None if nothing was marked (closed, or memory changed meanwhile)."""
+    def mark(self, items: list[dict], now: float, gen: int, briefed: bool = False,
+             news: frozenset | set = frozenset()) -> dict | None:
+        """They are about to be heard: reminders are marked fired, an update as said, and they leave the
+        queue; a briefing (an item of kind briefing, or briefed) marks the day, and the recent events in its
+        prompt (`news`) as said. Written at once. Returns what undo() needs to put it all back, or None if
+        nothing was marked (closed, or memory changed meanwhile)."""
         with self._lock:
             if self._closed or self.state is None or gen != self.gen or memory.generation() != gen:
                 return None
@@ -315,7 +327,7 @@ class Proactive:
             if everything:
                 briefing.briefed(st, now)
             for r in st.get("recent", []):
-                if not r.get("said") and (everything or r.get("key") in keys):
+                if not r.get("said") and (r.get("key") in news or r.get("key") in keys):
                     r["said"] = True
                     undo["recent"].append(r.get("key"))
             self.queue.take(keys)
@@ -353,6 +365,7 @@ class Proactive:
         """One round: collect, and speak if the way is clear. Returns the seconds until the next round."""
         now = self.clock()
         await self._thread(self.collect, now)
+        self._show_paused(self.quiet.paused())
         await self.heartbeat.sync(now)
         if not self._ready() or not memory.enabled():
             self._clear_since = None
@@ -368,6 +381,14 @@ class Proactive:
             return PENDING_TICK
         await self.deliver(now)
         return PENDING_TICK
+
+    def _show_paused(self, why: str | None) -> None:
+        """Tell the daemon (the state file, `auren-ctl status`) when a probe failing all along pauses it."""
+        if why != self._paused:
+            self._paused = why
+            show = getattr(self.host, "proactive_paused", None)
+            if callable(show):
+                show(why)
 
     def _ready(self) -> list[dict]:
         """What is waiting and may be said now (its setting is on)."""
@@ -392,20 +413,15 @@ class Proactive:
             return False
         keys = frozenset(x["key"] for x in items)
         brief = next((x for x in items if x["kind"] == "briefing"), None)
+        news: frozenset = frozenset()
         if brief:
-            c = self._composed
-            if c and c[3] == keys and c[4] == gen and now - c[2] < COMPOSED_FOR:
-                text, brain = c[0], c[1]
-            else:
-                self._auto = call = self.oneoff.call()
-                try:
-                    text, brain = await self._thread(self.compose, now, brief.get("why"), call)
-                except Interrupted:
-                    return False
-                finally:
-                    self._auto = None
-                self._composed = (text, brain, now, keys, gen)
-            named = items
+            got = await self._written(now, brief, keys, gen)
+            if got is None:
+                return False
+            text, brain, said = got
+            # A briefing consumes what else was waiting, but of the reminders only those it names.
+            named = [x for x in items if x["kind"] != "reminder" or x.get("id") in said.get("ids", ())]
+            news = frozenset(said.get("news", ()))
             if not memory.enabled() or memory.generation() != gen:      # wiped or turned off while it was written
                 self._composed = None
                 return False
@@ -418,38 +434,66 @@ class Proactive:
         if not text or not named:
             return False
         kinds = sorted({x["kind"] for x in named})
-        marked: list = []
+        need = {x["key"] for x in named}
+        marked: list[dict] = []
 
         def ok() -> bool:
+            """Still to be said: not closed, the same memory, the settings on, and all of it still waiting
+            (a "what's up" said meanwhile has consumed a briefing written for the same things)."""
+            with self._lock:
+                waiting = {x["key"] for x in self.queue.items}
             return (not self._closed and memory.enabled() and memory.generation() == gen
-                    and all(self.allowed(k) for k in kinds))
+                    and all(self.allowed(k) for k in kinds) and need <= waiting)
 
-        def started() -> None:                              # from a thread: the first of it is being heard
-            if not marked:
-                marked.append(self.mark(named, now, gen))
+        async def started() -> bool:                        # holding the daemon's lock, before any audio
+            if self._closed:
+                return False
+            undo = await self._thread(self.mark, named, now, gen, False, news)
+            if undo is None:
+                return False
+            marked.append(undo)
+            return True
+
+        async def unheard() -> None:                        # still holding it: cut off, or failed unheard
+            if marked and not self._closed:
+                await self._thread(self.undo, marked.pop())
 
         def watch() -> bool:                                # from a thread, while it is said
-            return bool(self.quiet.reasons(WATCH))
+            return self.quiet.first(WATCH) is not None
 
-        outcome = await self.host.speak_proactive(text, kinds, brain, ok=ok, started=started, watch=watch)
-        if outcome == "refused":
-            return False
-        if outcome == "requeue":
-            if marked:
-                await self._thread(self.undo, marked[0])
-            return False
-        if not marked:                                      # stopped before a word was heard: dismissed
-            await self._thread(started)
-        return True
+        outcome = await self.host.speak_proactive(text, kinds, brain, ok=ok, started=started, watch=watch,
+                                                  unheard=unheard)
+        return outcome == "heard"
+
+    async def _written(self, now: float, brief: dict, keys: frozenset, gen: int) -> tuple[str, str, dict] | None:
+        """The automatic briefing's (text, brain, what it names): the one written for the same things a
+        little earlier, if its text still holds no saved secret, else a new one. None when stopped."""
+        c = self._composed
+        if c and c[3] == keys and c[4] == gen and now - c[2] < COMPOSED_FOR:
+            guard = await self._thread(self._guard)
+            if guard is None or not guard.holds(c[0]):
+                return c[0], c[1], c[5]
+            self._composed = None                          # a secret saved since it was written
+        self._auto = call = self.oneoff.call()
+        try:
+            text, brain, said = await self._thread(self.compose, now, brief.get("why"), call)
+        except Interrupted:
+            return None
+        finally:
+            self._auto = None
+        self._composed = (text, brain, now, keys, gen, said)
+        return text, brain, said
 
     # --- the briefing --------------------------------------------------------------------------------------
 
-    def facts(self, now: float, why: str | None) -> tuple[str, list, list, list]:
-        """(core, loops due today, news, machine) for a briefing (blocking: files and probes). What holds a
-        saved secret's value is left out."""
+    def facts(self, now: float, why: str | None) -> tuple[str, list, list, list, dict]:
+        """(core, loops due today, news, machine, refs) for a briefing (blocking: files and probes). refs:
+        "ids", each loop's reminder id, and "news", each news line's recent key, in the same order. What
+        holds a saved secret's value is left out."""
         when = dt.datetime.fromtimestamp(now).astimezone()
         core = ""
         loops: list[tuple[str, str]] = []
+        ids: list[str] = []
         guard = None
         with memory.LOCK:
             if memory.enabled():
@@ -457,18 +501,18 @@ class Proactive:
                 st = memory.open_store()
                 guard = st.guard()
                 core = core_mod.render(st)
-                today_ends = (when - dt.timedelta(hours=briefing.DAY_STARTS)).replace(
-                    hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(days=1, hours=briefing.DAY_STARTS)
+                today_ends = briefing.day_ends(when)
                 for r in sorted(scheduler.reminders(st), key=lambda r: r.when):
                     if r.when < today_ends and not guard.holds(r.text):
                         loops.append((r.text, r.when.astimezone().strftime("%H:%M") if r.when > when else "overdue"))
+                        ids.append(r.id)
         with self._lock:
             state = self.state or {}
             since = state.get("briefed_at") or 0
-            news = [r["text"] for r in state.get("recent", [])
-                    if r.get("kind") == "job" and not r.get("said") and r.get("at", 0) > since]
+            recent = [(r["text"], r.get("key")) for r in state.get("recent", [])
+                      if r.get("kind") == "job" and not r.get("said") and r.get("at", 0) > since]
         if guard is not None:
-            news = [n for n in news if not guard.holds(n)]
+            recent = [(t, k) for t, k in recent if not guard.holds(t)]
         machine = []
         p = self.events._soft("battery", self.events.battery, None) or {}
         if str(p.get("battery_status", "")).lower() == "discharging" and p.get("battery_percent", 100) < 20:
@@ -477,31 +521,42 @@ class Proactive:
             machine.append("An Auren update is ready to install")
         bad = self.failed()
         if bad:
-            machine.append("Failed user services: " + ", ".join(bad[:4]))
-        return core, loops, news, machine
+            plain = [b for b in bad if guard is None or not guard.holds(b)]
+            if plain:
+                hidden = len(bad) - len(plain)
+                machine.append("Failed user services: " + ", ".join(plain[:4])
+                               + (f", and {hidden} more" if hidden else ""))
+            else:
+                machine.append("A user service failed")
+        return core, loops, [t for t, _ in recent], machine, {"ids": ids, "news": [k for _, k in recent]}
 
-    def compose(self, now: float, why: str | None, call: Call | None = None) -> tuple[str, str]:
-        """(briefing, which brain wrote it: claude, codex or none). Raises Interrupted when stopped. A
-        model's briefing that holds a saved secret's value isn't used: the plain one is."""
+    def compose(self, now: float, why: str | None, call: Call | None = None) -> tuple[str, str, dict]:
+        """(briefing, which brain wrote it: claude or none, what it names). What it names: "ids", the
+        reminders it says (a model's: those whose words are in it; the plain one's: the first three), and
+        "news", the jobs in its prompt. Raises Interrupted when stopped. A model's briefing that holds a saved
+        secret's value isn't used: the plain one is."""
         when = dt.datetime.fromtimestamp(now).astimezone()
-        core, loops, news, machine = self.facts(now, why)
+        core, loops, news, machine, refs = self.facts(now, why)
         message = briefing.facts(when, why, core, loops, news, machine)
         brain = getattr(self.host, "brain", None)
         mode = getattr(brain, "mode", "auto")
         backup = bool(getattr(brain, "using_backup", False))
+        said_news = frozenset(refs["news"])
         try:
             text, used = self.oneoff.ask(briefing.SYSTEM, message, mode=mode, backup_first=backup, call=call)
             text = briefing.cap(text)
             guard = self._guard()
             if text and not (guard is not None and guard.holds(text)):
-                return text, used
+                ids = frozenset(i for (t, _), i in zip(loops, refs["ids"], strict=True) if briefing.named(text, t))
+                return text, used, {"ids": ids, "news": said_news}
             if text:
                 log.warning("proactive: the written briefing held a saved secret: using the plain one")
         except Interrupted:
             raise
         except BrainError as e:
             log.warning("proactive: the briefing call failed, using the plain one: %s", e)
-        return briefing.fallback(when, why, loops, news, machine), "none"
+        return (briefing.fallback(when, why, loops, news, machine), "none",
+                {"ids": frozenset(refs["ids"][:3]), "news": frozenset(refs["news"][:3])})
 
     async def brief_now(self) -> Brief:
         """ "What's up": a briefing now, whatever the quiet rules say (the daemon holds its lock). Nothing is
@@ -513,7 +568,7 @@ class Proactive:
             await self._thread(self.collect, now)
             items = [x for x in self._ready()]
             gen = self.gen
-            text, brain = await self._thread(self.compose, now, None, call)
+            text, brain, said = await self._thread(self.compose, now, None, call)
         except asyncio.CancelledError:
             call.stop()
             raise
@@ -521,7 +576,8 @@ class Proactive:
             self._asked = None
         if call.stopped:
             raise Interrupted("cancelled")
-        return Brief(text, brain, items, now, gen if gen is not None else -1, frozenset(x["key"] for x in items))
+        return Brief(text, brain, items, now, gen if gen is not None else -1, frozenset(x["key"] for x in items),
+                     said)
 
     def stop_requested(self) -> None:
         """Stop: the "what's up" being written, if any (the automatic one is left alone)."""
@@ -529,11 +585,23 @@ class Proactive:
         if call is not None:
             call.stop()
 
-    async def delivered(self, b: Brief) -> None:
-        """The requested briefing is being said: what was in it leaves the queue, and the day is briefed."""
+    async def delivered(self, b: Brief) -> dict | None:
+        """The requested briefing is about to be said (the daemon holds its lock, before any audio): what was
+        waiting when it was written leaves the queue (of the reminders, only those it names), the jobs in its
+        prompt are marked said, and the day is briefed. Returns what `undelivered` needs, or None if nothing
+        could be marked (closed, memory changed): then it isn't said."""
+        ids = b.said.get("ids", ())
         with self._lock:
-            items = [dict(x) for x in self.queue.items if x["key"] in b.keys]
-        await self._thread(self.mark, items, b.at, b.gen, True)
+            items = [dict(x) for x in self.queue.items
+                     if x["key"] in b.keys and (x["kind"] != "reminder" or x.get("id") in ids)]
+        if self._closed:
+            return None
+        return await self._thread(self.mark, items, b.at, b.gen, True, frozenset(b.said.get("news", ())))
+
+    async def undelivered(self, undo: dict | None) -> None:
+        """It wasn't heard after all (Stop or the talk key before a word, a failure): put it all back."""
+        if undo and not self._closed:
+            await self._thread(self.undo, undo)
 
     # --- the loop ----------------------------------------------------------------------------------------
 

@@ -121,14 +121,18 @@ class Host:
     def proactive_clear(self):
         return self.clear
 
-    async def speak_proactive(self, text, kinds, brain, ok=None, started=None, watch=None):
+    async def speak_proactive(self, text, kinds, brain, ok=None, started=None, watch=None, unheard=None):
+        """The daemon's contract: ok, then started (the mark, before any audio; False: nothing said), then
+        it is heard, and on "requeue" unheard (the undo) before the lock is let go."""
         if not self.clear or not memory.enabled() or (ok is not None and not ok()):
             return "refused"
-        if started:
-            await asyncio.to_thread(started)
+        if started is not None and not await started():
+            return "refused"
         self.spoken.append((text, kinds))
         if self.outcome == "requeue":
             self.clear = False              # the talk key was pressed: it is listening now
+            if unheard is not None:
+                await unheard()
         return self.outcome
 
 
@@ -249,11 +253,12 @@ def test_the_count_is_written_as_it_starts_to_be_heard():
     seen = []
     speak = host.speak_proactive
 
-    def spy(text, kinds, brain, ok=None, started=None, watch=None):
-        def heard():
-            started()
+    def spy(text, kinds, brain, ok=None, started=None, watch=None, unheard=None):
+        async def heard():
+            done = await started()
             seen.append((record.load()[0]["heartbeat"], record.load()[0]["pending"]))
-        return speak(text, kinds, brain, ok=ok, started=heard, watch=watch)
+            return done
+        return speak(text, kinds, brain, ok=ok, started=heard, watch=watch, unheard=unheard)
     host.speak_proactive = spy
     drive(e, 10)
     assert seen == [({"day": "2026-11-30", "said": 1}, [])]       # a daemon dying mid-sentence won't repeat it
@@ -334,13 +339,29 @@ def test_nothing_worth_saying_is_silence():
 
 
 @linux
-def test_both_brains_limited_skips_the_turn():
-    model = Model(error=BrainError("both brains are at their usage limit"))
+def test_a_failed_claude_call_skips_the_beat_without_a_plain_remark():
+    model = Model(error=BrainError("claude failed: usage limit"))
     host = Host(heartbeat=True)
     e = make(host, model=model)
     e.clock.t = at(9, 30)
     assert asyncio.run(e.heartbeat.beat(e.clock.t)) == "failed"
     assert host.spoken == [] and not e.queue
+
+
+@linux
+@pytest.mark.parametrize("mode,backup", [("codex", False), ("auto", True)])
+def test_the_heartbeat_never_asks_codex(monkeypatch, mode, backup):
+    """With the brain on Codex (or Codex standing in), the real one-off makes no call and the beat is skipped."""
+    from auren.proactive.oneoff import OneOff
+    real = OneOff()
+    ran = []
+    monkeypatch.setattr(real, "_run", lambda *a, **k: ran.append(a) or (0, "a remark", ""))
+    host = Host(heartbeat=True)
+    host.brain = types.SimpleNamespace(mode=mode, using_backup=backup)
+    e = make(host, model=real)
+    e.clock.t = at(9, 30)
+    assert asyncio.run(e.heartbeat.beat(e.clock.t)) == "failed"
+    assert ran == [] and host.spoken == [] and not e.queue
 
 
 # --- what goes in, and what may come out --------------------------------------------------------

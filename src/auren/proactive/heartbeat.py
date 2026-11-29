@@ -13,8 +13,8 @@ Like everything here it needs memory on, and it never runs on macOS.
 - The call (oneoff.py, the engine's OneOff with a call slot of its own, so a Stop of the briefing never
   stops it nor the other way round) gets the time, the core, the open loops and the recent events. It
   answers NOTHING, and Auren keeps silent, or one short remark, which is queued like any other item (kind
-  "heartbeat") and said through the same quiet rules. While both brains are limited, the beat just skips
-  its turn.
+  "heartbeat") and said through the same quiet rules. Only Claude is asked, never Codex: when the call fails
+  or is limited, or the brain is on Codex, the beat is skipped and nothing is said.
 - Secrets: a loop, an event or a core line that holds a secret's value (memory/guard.py) is left out of
   the call, and a remark that holds one is dropped. A remark is checked again just before it is said
   (`ready`), and so before it reaches the speech or the history.
@@ -220,8 +220,8 @@ class Heartbeat:
                                               bool(getattr(brain, "using_backup", False)), call)
         except Interrupted:
             return "off"
-        except BrainError as err:                   # both brains limited, or neither answering: skip the turn
-            log.info("heartbeat: skipped, no brain answered: %s", err)
+        except BrainError as err:                   # Claude failed or limited, or the brain on Codex: skip the beat
+            log.info("heartbeat: skipped, Claude didn't answer: %s", err)
             return "failed"
         finally:
             self._call = None
