@@ -38,15 +38,20 @@ def run(cmd: list[str]) -> tuple[int, str]:
 # --- the probes, each given a runner ----------------------------------------------------------------
 
 def dnd(runner=run, which=shutil.which) -> bool:
-    if which("makoctl"):
+    """Is do not disturb on? False where there is no switch for it at all (neither makoctl nor
+    omarchy-shell is installed: nothing can turn it on). Raises when an installed switch can't be read."""
+    tools = [t for t in ("makoctl", "omarchy-shell") if which(t)]
+    if not tools:
+        return False
+    if "makoctl" in tools:
         code, out = runner(["makoctl", "mode"])
         if code == 0:
             return "do-not-disturb" in out.split()
-    if which("omarchy-shell"):
+    if "omarchy-shell" in tools:
         code, out = runner(["omarchy-shell", "notifications", "isDnd"])
         if code == 0:
             return out.strip().lower() in ("on", "true", "yes", "1")
-    raise RuntimeError("no do-not-disturb switch found (makoctl or omarchy-shell)")
+    raise RuntimeError("the do-not-disturb switch can't be read")
 
 
 def fullscreen(runner=run) -> bool:

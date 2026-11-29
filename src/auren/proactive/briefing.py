@@ -5,7 +5,8 @@ When (`due`):
   FIRST_GAP without them: so working past 4 am doesn't bring one on mid-session;
 - when they are back after more than AWAY (4 hours), and the last briefing was more than AWAY ago.
 
-"Seen" is the away signal: the screen isn't locked (hyprlock, logind's LockedHint) while the daemon runs.
+"Seen" is the away signal: the screen isn't locked (quiet.locked: the Omarchy shell's lock, the
+compositor's session lock, hyprlock, logind's LockedHint) while the daemon runs.
 The last time they were seen is kept in the proactive record, so a suspended laptop, a powered-off one
 and a stopped daemon all count as time away, by the wall clock. Omarchy locks the screen after a few idle
 minutes, so a long time unlocked means someone is there.
@@ -15,7 +16,9 @@ What goes in (`facts`): the time and part of the day, the core of what is rememb
 (battery low, an update ready, user services that failed). A one-off Haiku call (oneoff.py) writes it;
 if no model answers, it is put together here from the same facts.
 
-The automatic one waits for quiet like anything else (it is queued); "what's up" is answered at once.
+The automatic one waits for quiet like anything else (it is queued), for up to STALE; "what's up" is
+answered at once. Loops and news that hold a saved secret's value are left out, and a written briefing that
+holds one isn't used (the plain one is).
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ DAY_STARTS = 4                  # hours: before this it is still the day before
 FIRST_GAP = 3600.0              # seconds away before a new day's first sight brings a briefing
 AWAY = 4 * 3600.0
 MAX_WORDS = 60
-STALE = 3600.0                  # an automatic briefing that waited this long (quiet all along) is dropped
+STALE = 3 * 3600.0              # an automatic briefing held this long (quiet all along) is dropped
 
 SYSTEM = """You are Auren, a voice assistant on the user's Linux laptop. Write the short spoken briefing \
 the user gets at the start of their day or when they come back.
@@ -65,13 +68,18 @@ def briefed(state: dict, now: float) -> None:
 
 
 def part_of_day(when: dt.datetime) -> str:
+    """night (midnight to DAY_STARTS), morning, afternoon or evening."""
     h = when.hour
-    return "morning" if DAY_STARTS <= h < 12 else "afternoon" if h < 18 else "evening"
+    if h < DAY_STARTS:
+        return "night"
+    return "morning" if h < 12 else "afternoon" if h < 18 else "evening"
 
 
 def greeting(when: dt.datetime, why: str | None) -> str:
     if why == "back":
         return "Welcome back."
+    if part_of_day(when) == "night":
+        return "Hello, it's the middle of the night."      # "good night" is a goodbye
     return f"Good {part_of_day(when)}."
 
 

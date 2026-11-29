@@ -54,6 +54,7 @@ from .brain import Brain, BrainError, Interrupted
 from .config import LOCK, MAC, RUNTIME_DIR, SOCKET, STATE_DIR, STATE_FILE, TOOLS_SOCKET
 from .ears import Listening, vocabulary
 from .live import Level, describe, notice_kind
+from .proactive.state import path as proactive_record
 from .profile import Profile
 from .safety import LEVELS, TOKEN_TTL, parse_answer
 from .settings import BY_FLAT as SETTING_KEYS
@@ -76,6 +77,7 @@ QUIET_TICK = 0.2         # how often a listen checks for quiet
 VOICE_RETRY = (30, 60, 120, 300, 600)
 RESTART_EXIT = 75        # macOS: the daemon restarts itself to turn on a permission (the launch agent starts it again)
 ALREADY_SENT = 2         # seconds after a send by itself (of something heard) in which the talk key does nothing
+WATCH_EVERY = 1.0        # seconds between quiet checks (the lock, the mic) while Auren says something unprompted
 # Said on its own, these start a fresh conversation instead of going to the brain.
 FORGET = re.compile(r"^\W*(?:(?:ok(?:ay)?|hey|auren)\W+)*(?:start (?:fresh|over|a new conversation)|new conversation|"
                     r"forget (?:everything|all that|it all|our conversation)|clear (?:your|the) memory|reset (?:yourself|the conversation))"
@@ -118,6 +120,19 @@ class Turn:
     open: bool = True           # until the answer ends (or nothing was heard, or it was cancelled)
 
 
+def _once(fn):
+    """fn, callable once (from any thread); later calls do nothing."""
+    lock, done = threading.Lock(), []
+
+    def call() -> None:
+        with lock:
+            if done:
+                return
+            done.append(True)
+        fn()
+    return call
+
+
 class Daemon:
     _open: tuple[Turn, ...] = ()          # admitted turns, oldest first: while one is open, anyone else gets "busy"
     _hearing: Turn | None = None          # the turn the current listen belongs to
@@ -138,6 +153,12 @@ class Daemon:
     _proactive = None                     # proactive.engine.Proactive, while its loop runs (memory on, Linux)
     _proactive_task: asyncio.Task | None = None
     _serving = False                      # serve() has started: only then does the proactive loop run
+    _sync_task: asyncio.Task | None = None     # the latest sync_proactive (kept: the loop holds tasks weakly)
+    _sync_lock: asyncio.Lock | None = None     # one start or stop of the proactive loop at a time
+    _on_audio = None                      # called once, from the voice's thread, when what is said starts playing
+    _say_end: str | None = None           # why what is being said ended early: stopped, preempted or quiet
+    _bubble: asyncio.Event | None = None  # set to end a text-only reply's bubble at once (Stop, the talk key)
+    _brief_token: object | None = None    # the "what's up" being written; Stop clears it
 
     def __init__(self, speak: bool = True):
         self.settings = load_settings()
@@ -620,8 +641,7 @@ class Daemon:
         if not self.admit(turn):
             return self._desk_refused()
         self._hearing = turn
-        if self.voice:
-            self.voice.stop()            # talking over auren interrupts it
+        self._end_say("preempted")       # talking over auren interrupts it
         if fresh:                        # restart the brain while the user speaks; the answer waits for it
             asyncio.create_task(self._forget_quietly())
         def ended() -> None:                 # hands-free: the user stopped talking, so send it
@@ -796,7 +816,7 @@ class Daemon:
             self._wipe_pending = None
             if MAC:
                 reply = memory.UNAVAILABLE
-            elif not memory.open_store().count():
+            elif not memory.open_store().count() and not proactive_record().exists():
                 reply = "There's nothing in my memory to wipe."
             else:
                 reply = "Wipe everything I remember about you? This can't be undone."
@@ -865,15 +885,15 @@ class Daemon:
             if hearing:
                 self._close(hearing)            # an answer in progress closes its own turn when it ends
         self.level.set(0)
+        self._brief_token = None                     # a "what's up" being written isn't said
         if self.state in ("thinking", "working"):     # an answer in progress: stop the brain and its tools
             self.tools.cancel(SESSION)
             if self._proactive:
-                self._proactive.oneoff.stop()          # "what's up" being written
+                self._proactive.stop_requested()       # "what's up" being written
             await asyncio.to_thread(self.brain.interrupt)
             self._show("Stopped", "stopped")
         self._wipe_pending = None
-        if self.voice:
-            self.voice.stop()
+        self._end_say("stopped")
         self.set_state("idle", "cancelled")
 
     # --- answering ------------------------------------------------------------------------
@@ -1067,25 +1087,82 @@ class Daemon:
             return
         await self.say(text)
 
-    async def say(self, text: str, **extra) -> None:
+    async def say(self, text: str, started=None, watch=None, **extra) -> str:
         """Speak it (or show it, with the voice off). extra: more for the state file while it is said
-        (`proactive`, for something Auren says unprompted)."""
+        (`proactive`, for something Auren says unprompted). started: called once, from a worker thread, as
+        it starts to be heard (the first sentence's audio, or the bubble showing). watch: blocking, asked
+        about every WATCH_EVERY seconds while it is said; True ends it ("quiet").
+
+        Returns how it ended: "finished"; "stopped" (Stop), "preempted" (the talk key) or "quiet" (watch);
+        "failed" (the voice broke before or while playing). Cancelling this stops the voice and waits for it,
+        so nothing goes on playing after the lock is let go."""
         self._say_extra = extra
-        if not self.voice_on:
-            self._notify("Auren", text)
-            self.set_state("speaking", text, reply=text, silent=True, **extra)
-            await asyncio.sleep(min(8.0, 1.5 + len(text) / 18))    # time to read it in the mascot's bubble
+        self._say_end = None
+        self._on_audio = _once(started) if started else None
+        watcher = asyncio.create_task(self._watch_say(watch)) if watch else None
+        try:
+            if not self.voice_on:
+                return await self._show_reply(text, extra)
+            self._reply = text
+            self.set_state("speaking", "", reply=text, **extra)
+            work = asyncio.ensure_future(asyncio.to_thread(self.voice.speak, text))
+            try:
+                finished = await asyncio.shield(work)
+            except asyncio.CancelledError:
+                self.voice.stop()
+                with contextlib.suppress(BaseException):
+                    await work
+                raise
+            end = self._say_end or ("finished" if finished else "failed")
             if self.state == "speaking":
-                self.idle()
-            return
-        self._reply = text
-        self.set_state("speaking", "", reply=text, **extra)
-        finished = await asyncio.to_thread(self.voice.speak, text)
+                self.idle("" if end == "finished" else "interrupted")
+            return end
+        finally:
+            self._on_audio = None
+            if watcher:
+                watcher.cancel()
+
+    async def _show_reply(self, text: str, extra: dict) -> str:
+        """With the voice off: the reply in the mascot's bubble, for as long as it takes to read. Stop and
+        the talk key end it at once (`_end_say`), letting the lock go."""
+        bubble = self._bubble = asyncio.Event()
+        self._notify("Auren", text)
+        self.set_state("speaking", text, reply=text, silent=True, **extra)
+        if self._on_audio:
+            await asyncio.to_thread(self._on_audio)
+        try:
+            await asyncio.wait_for(bubble.wait(), timeout=min(8.0, 1.5 + len(text) / 18))
+        except TimeoutError:
+            pass
+        finally:
+            if self._bubble is bubble:
+                self._bubble = None
         if self.state == "speaking":
-            self.idle("" if finished else "interrupted")
+            self.idle()
+        return self._say_end or "finished"
+
+    def _end_say(self, why: str) -> None:
+        """Stop what is being said (Stop: "stopped", the talk key: "preempted", a quiet rule: "quiet")."""
+        if self.state == "speaking" and self._say_end is None:
+            self._say_end = why
+        if self.voice:
+            self.voice.stop()
+        if self._bubble is not None:
+            self._bubble.set()
+
+    async def _watch_say(self, watch) -> None:
+        """While it is said: if `watch()` says so (the screen locked, the mic taken), stop it."""
+        while True:
+            if await asyncio.to_thread(watch):
+                self._end_say("quiet")
+                return
+            await asyncio.sleep(WATCH_EVERY)
 
     def _caption(self, sentence: str) -> None:
         """The voice started a new sentence: show it in the mascot's bubble."""
+        heard = self._on_audio
+        if heard:
+            heard()
         self._from_thread("speaking", sentence, reply=getattr(self, "_reply", ""), **getattr(self, "_say_extra", {}))
 
     def idle(self, detail: str = "") -> None:
@@ -1287,22 +1364,40 @@ class Daemon:
 
     # --- speaking first (proactive/) -----------------------------------------------------------------
 
-    def _sync_proactive(self) -> None:
-        """Run the proactive loop exactly while it is wanted: memory on, briefing or interrupts on, Linux.
-        With memory off nothing of it is made: no task, no file."""
+    def _sync_proactive(self) -> asyncio.Task | None:
+        """Start or stop the proactive loop to match the settings (sync_proactive, as a task). None when
+        there is nothing to do: with memory off and no loop, no task is made at all."""
         task = self._proactive_task
         running = task is not None and not task.done()
-        if self._serving and proactive.wanted(self.settings):
-            if not running:
+        wanted = self._serving and proactive.wanted(self.settings)
+        if not (self._sync_lock and self._sync_lock.locked()) and (
+                (wanted and running) or (not wanted and self._proactive is None and task is None)):
+            return None
+        self._sync_task = asyncio.create_task(self.sync_proactive())
+        return self._sync_task
+
+    async def sync_proactive(self) -> None:
+        """Run the proactive loop exactly while it is wanted: memory on, briefing or interrupts on, Linux.
+        With memory off nothing of it is made: no task, no file. Stopping it stops what it is saying and
+        waits for all of its work, threads included, before a new one can start."""
+        self._sync_lock = self._sync_lock or asyncio.Lock()
+        async with self._sync_lock:
+            engine, task = self._proactive, self._proactive_task
+            running = task is not None and not task.done()
+            if self._serving and proactive.wanted(self.settings):
+                if running:
+                    return
+                if engine is not None:                      # its loop ended: let it finish first
+                    await engine.close(task)
                 self._proactive = self._new_proactive()
                 self._proactive_task = asyncio.create_task(self._proactive.run())
-        elif task is not None or self._proactive is not None:
-            if running:
-                task.cancel()
-            if self._proactive:
-                self._proactive.oneoff.stop()
-            self._proactive_task = self._proactive = None
-            log.info("proactive: stopped")
+            elif engine is not None or task is not None:
+                self._proactive_task = self._proactive = None
+                if engine is not None:
+                    await engine.close(task)
+                elif running:
+                    task.cancel()
+                log.info("proactive: stopped")
 
     def _new_proactive(self):
         from .proactive.engine import Proactive
@@ -1313,26 +1408,36 @@ class Daemon:
         answer, no transcript on its way, no question waiting (a yes/no, the wipe question)."""
         return not self.busy.locked() and self.proactive_clear_locked()
 
-    async def speak_proactive(self, text: str, kinds: list[str], brain: str = "none") -> bool:
+    async def speak_proactive(self, text: str, kinds: list[str], brain: str = "none", ok=None, started=None,
+                              watch=None) -> str:
         """Say something unprompted, holding the lock like a reply, and keep it in the history like one
-        (source "proactive"). A press of the talk key stops it the way it stops a reply. False, and nothing
-        said, if the way isn't clear any more."""
+        (source "proactive"). ok: asked holding the lock, before anything is kept or said (memory still on,
+        not wiped, the setting still on); started and watch: see say().
+
+        Returns "refused" (the way isn't clear any more, or ok said no: nothing was said or kept), "heard"
+        (it was said through, or Stop dismissed it) or "requeue" (the talk key, a quiet rule or a failure
+        cut it off: it should be said again later)."""
         if not self.proactive_clear() or not memory.enabled():
-            return False
+            return "refused"
         async with self.busy:
-            if not self.proactive_clear_locked():
-                return False
+            if not self.proactive_clear_locked() or not memory.enabled() or (ok is not None and not ok()):
+                return "refused"
             log.info("proactive (%s): %s", ", ".join(kinds), text)
             self._history({"at": time.time(), "source": "proactive", "proactive": kinds, "transcript": "",
                            "reply": text, "tools": [], "brain": brain})
             self._earlier += (f"Unprompted, you told the user: {text!r}",)
-            await self.say(text, proactive=kinds)
-        return True
+            end = await self.say(text, started=started, watch=watch, proactive=kinds)
+        if end != "finished":
+            log.info("proactive: %s", end)
+        return "heard" if end in ("finished", "stopped") else "requeue"
 
     def proactive_clear_locked(self) -> bool:
-        """proactive_clear but for the lock, which the caller may hold."""
+        """proactive_clear but for the lock, which the caller may hold. An unanswered wipe question holds it
+        back only while it can still be answered (TOKEN_TTL)."""
+        asked = self._wipe_pending
+        wipe_open = asked is not None and time.monotonic() - asked <= TOKEN_TTL
         return (self.state in ("idle", "error") and not self.listening and not self._live() and not self._finishing
-                and self._wipe_pending is None and not self.tools.batch(SESSION))
+                and not wipe_open and not self.tools.batch(SESSION))
 
     async def brief(self, text: str, source: str, heard_s: float | None = None, turn: Turn | None = None) -> None:
         """ "What's up": the briefing now, written by a one-off model call (not the conversation), whatever
@@ -1347,14 +1452,25 @@ class Daemon:
             else:
                 self.set_state("thinking", text, transcript=text)
                 self._show("Thinking…", "thinking")
+                token = self._brief_token = object()
                 try:
-                    reply, brain = await engine.brief_now()
+                    b = await engine.brief_now()
                 except Interrupted:
+                    b = None
+                # Stop may have come after the call ended, the talk key may be held, memory may have been
+                # wiped or turned off: then nothing of it is said or kept.
+                if (b is None or self._brief_token is not token or self.listening or not memory.enabled()
+                        or memory.generation() != b.gen):
+                    if self._brief_token is token:
+                        self._brief_token = None
                     self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
                                    "tools": [], "heard_s": heard_s, "proactive": ["briefing"], "brain": "none"})
                     if not self.listening:
                         self.idle("cancelled")
                     return
+                self._brief_token = None
+                reply, brain = b.text, b.brain
+                await engine.delivered(b)
             log.info("briefing (%.2fs, %s): %s", time.perf_counter() - t0, brain, reply)
             self.tools.replied(SESSION, reply)
             self._history({"at": time.time(), "source": source, "transcript": text, "reply": reply, "tools": [],

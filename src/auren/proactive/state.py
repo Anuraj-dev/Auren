@@ -27,7 +27,8 @@ def path():
 
 def fresh() -> dict:
     return {"fired": {}, "jobs": {}, "battery_warned": False, "update_said": "", "briefed_day": "",
-            "briefed_at": None, "last_present": None, "pending": [], "recent": [], "heartbeat": {}}
+            "briefed_at": None, "last_present": None, "pending": [], "recent": [], "jobs_polled": None,
+            "heartbeat": {}}
 
 
 def load() -> tuple[dict, int]:

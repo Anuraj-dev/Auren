@@ -12,7 +12,7 @@ the daemon is what it was before: no task is started and no file is read or writ
     queue.py       what waits to be said, and how several things become one sentence or two
     briefing.py    when a briefing is due, what goes in it, and how it is written
     heartbeat.py   now and then, one cheap call: is anything worth saying? (off by default)
-    oneoff.py      one Haiku call (Codex on a Claude usage limit) outside the conversation
+    oneoff.py      one Haiku call (Codex when it fails) outside the conversation
     engine.py      the loop the daemon runs
     state.py       the small record that makes each thing said once
 """

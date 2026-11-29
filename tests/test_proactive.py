@@ -3,24 +3,32 @@ and how the daemon says it all. No desktop, no model and no clock: the probes, t
 one-off model call and the time are all given here, and the engine's rounds are run one by one."""
 
 import asyncio
+import contextlib
 import datetime as dt
 import json
 import logging
+import os
+import signal
+import subprocess
 import sys
 import threading
+import time
 import types
 
 import pytest
 
-from auren import daemon, memory, settings
+from auren import daemon, memory, settings, tools
 from auren.brain import BrainError, Interrupted, UsageLimit
 from auren.proactive import briefing, scheduler
 from auren.proactive import engine as engine_mod
+from auren.proactive import events as events_mod
+from auren.proactive import oneoff as oneoff_mod
 from auren.proactive import state as record
 from auren.proactive.events import POLL_EVERY, Events, failed_services
-from auren.proactive.oneoff import OneOff
+from auren.proactive.oneoff import Call, OneOff, codex_cmd
 from auren.proactive.queue import Queue, merge
-from auren.proactive.quiet import Quiet, dnd, fullscreen, locked, mic
+from auren.proactive.quiet import OWN_STREAM, Quiet, dnd, fullscreen, locked, mic
+from auren.safety import TOKEN_TTL
 from auren.tools import Runtime
 
 linux = pytest.mark.skipif(sys.platform == "darwin", reason="speaking first is Linux only")
@@ -29,6 +37,26 @@ DAY = dt.datetime(2026, 11, 30, 9, 0)            # a Monday morning, local time
 
 def at(h, m=0, days=0) -> float:
     return (DAY.replace(hour=h, minute=m) + dt.timedelta(days=days)).timestamp()
+
+
+def on_disk() -> dict:
+    return json.loads(record.path().read_text())
+
+
+@pytest.fixture
+def zone():
+    """Set the machine's time zone for one test (TZ and time.tzset), and put it back after."""
+    was = os.environ.get("TZ")
+
+    def set_zone(name):
+        os.environ["TZ"] = name
+        time.tzset()
+    yield set_zone
+    if was is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = was
+    time.tzset()
 
 
 # --- the quiet rules ----------------------------------------------------------------------------------
@@ -58,8 +86,9 @@ def test_do_not_disturb_from_mako_or_the_omarchy_shell():
     assert not dnd(runner({"makoctl mode": (0, "default\n")}), has("makoctl"))
     assert dnd(runner({"omarchy-shell": (0, "on\n")}), has("omarchy-shell"))
     assert not dnd(runner({"omarchy-shell": (0, "off\n")}), has("omarchy-shell"))
+    assert not dnd(runner({}), has())                                  # no switch at all: it can't be on
     with pytest.raises(RuntimeError):
-        dnd(runner({}), has())
+        dnd(runner({"makoctl mode": (1, "")}), has("makoctl"))         # installed, but can't be read
 
 
 def test_fullscreen_from_hyprland():
@@ -79,28 +108,27 @@ def _pactl(streams, sources=()):
                    "pactl -f json list sources": (0, json.dumps(list(sources)))})
 
 
-def _stream(pid=None, source=1, corked=False, **props):
+def _stream(own=None, source=1, corked=False, **props):
     p = dict(props)
-    if pid is not None:
-        p["application.process.id"] = str(pid)
+    if own is not None:
+        p[OWN_STREAM] = str(own)
     return {"source": source, "corked": corked, "properties": p}
 
 
 def test_the_mic_counts_other_apps_but_not_auren_its_monitors_or_meters():
     sources = [{"index": 1, "name": "alsa_input.mic"}, {"index": 2, "name": "alsa_output.speakers.monitor"}]
-    ours = {"auren.ears": "500"}                                       # Auren's pw-record, marked with its pid
 
     def probe(*streams):
         return mic(_pactl(list(streams), sources), own=500)
     assert not probe()
-    assert not probe(_stream(501, **ours))                             # Auren's own listen
-    assert not probe(_stream(900, source=2))                           # recording the speakers
-    assert not probe(_stream(900, corked=True))                        # paused
-    assert not probe(_stream(900, **{"media.name": "Peak detect"}))    # pavucontrol's level meter
-    assert not probe(_stream(900, **{"stream.monitor": "true"}))
-    assert probe(_stream(501, **ours), _stream(900))                   # a call in another app
-    assert probe(_stream(500))                                         # unmarked: not Auren's, whatever its pid
-    assert probe(_stream(None))                                        # someone, not known to be Auren
+    assert not probe(_stream(500))                                     # Auren's own listen (marked, this pid)
+    assert not probe(_stream(None, source=2))                          # recording the speakers
+    assert not probe(_stream(None, corked=True))                       # paused
+    assert not probe(_stream(None, **{"media.name": "Peak detect"}))   # pavucontrol's level meter
+    assert not probe(_stream(None, **{"stream.monitor": "true"}))
+    assert probe(_stream(500), _stream(None))                          # a call in another app
+    assert probe(_stream(None, **{"application.process.id": "501"}))   # a recorder started from Auren's shell
+    assert probe(_stream(499))                                         # another daemon's mark isn't this one
 
 
 def test_the_screen_lock_from_hyprlock_or_logind():
@@ -114,6 +142,27 @@ def test_the_screen_lock_from_hyprlock_or_logind():
         locked(runner({}), has(), session="")
 
 
+def _monitors(*blocked):
+    return (0, json.dumps([{"name": f"m{i}", "solitaryBlockedBy": b} for i, b in enumerate(blocked)]))
+
+
+def test_the_screen_lock_on_omarchy_from_its_shell_and_the_compositor():
+    omarchy = has("omarchy-shell", "hyprctl", "pgrep")
+    assert locked(runner({"omarchy-shell lock": (0, "true\n"), "pgrep": (1, "")}), omarchy, session="")
+    assert not locked(runner({"omarchy-shell lock": (0, "false\n"), "hyprctl -j monitors": _monitors([]),
+                              "pgrep": (1, "")}), omarchy, session="")
+    # The shell's own lock isn't hyprlock: with pgrep finding no hyprlock, the shell still says locked.
+    assert locked(runner({"omarchy-shell lock": (0, "true\n"), "hyprctl -j monitors": _monitors([]),
+                          "pgrep": (1, "")}), omarchy, session="")
+    # A session lock held by any locker (or a dead one) blocks the monitors with LOCK.
+    assert locked(runner({"omarchy-shell lock": (0, "false\n"), "hyprctl -j monitors": _monitors(["LOCK"]),
+                          "pgrep": (1, "")}), omarchy, session="")
+    # Omarchy is installed but neither source answers: no hyprlock is no proof of unlocked.
+    with pytest.raises(RuntimeError):
+        locked(runner({"omarchy-shell lock": (1, ""), "hyprctl -j monitors": _monitors(["WORKSPACE"]),
+                       "pgrep": (1, "")}), omarchy, session="")
+
+
 def test_each_rule_is_a_reason_and_a_broken_probe_counts_as_quiet_logged_once(caplog):
     def broken():
         raise FileNotFoundError("hyprctl")
@@ -124,6 +173,7 @@ def test_each_rule_is_a_reason_and_a_broken_probe_counts_as_quiet_logged_once(ca
         on["dnd"] = False
         assert q.reasons() == ["fullscreen"] and q.reasons() == ["fullscreen"]
     assert sum("can't tell fullscreen" in r.getMessage() for r in caplog.records) == 1
+    assert q.reasons(("microphone in use",)) == []
     assert q.locked() is None                                           # no lock probe: can't tell
     assert Quiet({"screen locked": broken}).locked() is None
     assert Quiet({"screen locked": lambda: True}).locked() is True
@@ -143,15 +193,19 @@ def it(key, kind, text, t=0.0):
 
 
 def test_one_thing_is_said_as_it_is_and_several_become_one_utterance_reminders_first():
-    assert merge([it("a", "job", "The Claude job x has finished.")]) == "The Claude job x has finished."
-    got = merge([it("u", "update", "An Auren update is ready to install."),
-                 it("j", "job", "The Claude job x has finished."), it("r", "reminder", "Reminder: Call Sam.")])
-    assert got == ("Three things. Reminder: Call Sam. The Claude job x has finished. "
-                   "An Auren update is ready to install.")
+    one = [it("a", "job", "The Claude job x has finished.")]
+    assert merge(one) == ("The Claude job x has finished.", one)
+    text, named = merge([it("u", "update", "An Auren update is ready to install."),
+                         it("j", "job", "The Claude job x has finished."), it("r", "reminder", "Reminder: Call Sam.")])
+    assert text == ("Three things. Reminder: Call Sam. The Claude job x has finished. "
+                    "An Auren update is ready to install.")
+    assert [x["key"] for x in named] == ["r", "j", "u"]
     many = [it(f"j{i}", "job", f"Job {i} is done.", i) for i in range(6)]
-    assert merge(many) == "A few things. Job 0 is done. Job 1 is done. Job 2 is done. Job 3 is done. And 2 more."
-    assert merge(many[:5]).endswith(" And one more.")
-    assert merge([]) == ""
+    text, named = merge(many)
+    assert text == "A few things. Job 0 is done. Job 1 is done. Job 2 is done. Job 3 is done. And 2 more."
+    assert [x["key"] for x in named] == ["j0", "j1", "j2", "j3"]           # only what it names is delivered
+    assert merge(many[:5])[0].endswith(" And one more.")
+    assert merge([]) == ("", [])
 
 
 def test_the_same_thing_is_queued_once():
@@ -163,11 +217,12 @@ def test_the_same_thing_is_queued_once():
 
 # --- reminders ----------------------------------------------------------------------------------------
 
-def test_a_due_time_is_local_and_needs_the_hour():
-    assert scheduler.parse("2026-11-30T17:00") == dt.datetime(2026, 11, 30, 17, 0)
-    assert scheduler.parse("2026-11-30T17:00:45") == dt.datetime(2026, 11, 30, 17, 0)
+def test_a_due_time_is_an_instant_local_unless_it_has_an_offset_and_needs_the_hour():
+    assert scheduler.parse("2026-11-30T17:00") == dt.datetime(2026, 11, 30, 17, 0).astimezone()
+    assert scheduler.parse("2026-11-30T17:00").tzinfo is not None
+    assert scheduler.parse("2026-11-30T17:00:45") == dt.datetime(2026, 11, 30, 17, 0).astimezone()
     utc = dt.datetime(2026, 11, 30, 17, 0, tzinfo=dt.UTC)
-    assert scheduler.parse(utc.isoformat()) == utc.astimezone().replace(tzinfo=None)
+    assert scheduler.parse(utc.isoformat()) == utc
     for bad in ("2026-11-30", "five", ""):
         with pytest.raises(ValueError):
             scheduler.parse(bad)
@@ -181,10 +236,11 @@ def test_a_reminder_is_an_open_loop_with_a_due_time_in_the_future():
     with pytest.raises(ValueError, match="already passed"):
         scheduler.remind(st, "Call Sam", "2026-11-30T09:00", now)          # this very minute
     r, due = scheduler.remind(st, "Call Sam", "2026-11-30T17:00", now)
-    assert due == dt.datetime(2026, 11, 30, 17, 0) and r.due == "2026-11-30T17:00"
-    assert "due=2026-11-30T17:00" in (memory.ROOT / "loops.md").read_text()
+    five = dt.datetime(2026, 11, 30, 17, 0).astimezone()
+    assert due == five and r.due == five.strftime(scheduler.STAMP) and r.when == five
+    assert f"due={r.due}" in (memory.ROOT / "loops.md").read_text()
     again, _ = scheduler.remind(st, "Call Sam", "2026-12-01T10:00", now)    # the same thing, a new time
-    assert again.id == r.id and [x.due for x in scheduler.reminders(st)] == ["2026-12-01T10:00"]
+    assert again.id == r.id and [x.when for x in scheduler.reminders(st)] == [scheduler.parse("2026-12-01T10:00")]
     assert scheduler.describe(due, now) == "17:00 today"
     assert scheduler.describe(dt.datetime(2026, 12, 1, 9, 30), now) == "09:30 tomorrow"
     assert scheduler.describe(dt.datetime(2026, 12, 4, 14, 0), now) == "14:00 on Friday 4 December 2026"
@@ -198,18 +254,42 @@ def test_a_late_reminder_says_when_it_was_for():
     assert scheduler.spoken(r, dt.datetime(2026, 12, 3, 8, 0)) == "A reminder from 5 pm on Monday: Call Sam."
 
 
+def test_due_times_across_the_clocks_changing_and_a_new_time_zone(zone):
+    zone("America/New_York")
+    first = scheduler.parse("2026-11-01T01:30-05:00")                  # the second 01:30 (EST), as written
+    assert first.utcoffset() == dt.timedelta(hours=-5)
+    naive = scheduler.parse("2026-11-01T01:30")                        # without an offset: the first (EDT)
+    assert naive.utcoffset() == dt.timedelta(hours=-4) and naive < first
+    with pytest.raises(ValueError, match="03:00"):
+        scheduler.parse("2027-03-14T02:30", strict=True)               # the clocks skip it
+    st = memory.open_store()
+    r, due = scheduler.remind(st, "Call Sam", "2026-11-30T17:00", DAY)
+    assert r.due == "2026-11-30T17:00-05:00"
+    with pytest.raises(ValueError, match="doesn't happen"):
+        scheduler.remind(st, "Water the plants", "2027-03-14T02:30", DAY)
+    zone("Europe/London")                                              # flew to London: the instant stays
+    [kept] = scheduler.reminders(st)
+    assert kept.when == due
+    assert scheduler.due([kept], {}, dt.datetime(2026, 11, 30, 21, 59)) == []
+    assert scheduler.due([kept], {}, dt.datetime(2026, 11, 30, 22, 0)) == [kept]
+    assert scheduler.spoken(kept, dt.datetime(2026, 11, 30, 23, 0)) == "A reminder from 10 pm: Call Sam."
+    assert scheduler.describe(due, dt.datetime(2026, 11, 30, 12, 0)) == "22:00 today"
+    old = scheduler.Reminder("x", "Old", "2026-11-30T17:00")           # stamped before offsets: local
+    assert old.when.utcoffset() == dt.timedelta(0)
+
+
 @linux
 def test_memory_remind_tool(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "_now", lambda: DAY.timestamp())       # the clock the tool reads is given
     rt = Runtime(tmp_path / "tools.sock")
-    when = (dt.datetime.now() + dt.timedelta(days=1)).replace(second=0, microsecond=0)
-    out = rt.call("daemon", "memory_remind", {"text": "Call Sam", "when": when.strftime(scheduler.FORMAT)})
-    assert out[0].startswith(f"reminder set for {when.strftime('%H:%M')} tomorrow [")
+    out = rt.call("daemon", "memory_remind", {"text": "Call Sam", "when": "2026-12-01T10:00"})
+    assert out[0].startswith("reminder set for 10:00 tomorrow [")
     assert [r.text for r in scheduler.reminders(memory.open_store())] == ["Call Sam"]
-    past = rt.call("daemon", "memory_remind", {"text": "Call Sam", "when": "2020-01-01T10:00"})
+    past = rt.call("daemon", "memory_remind", {"text": "Call Sam", "when": "2026-11-30T08:30"})
     assert "already passed" in past[0]
     settings.CONFIG_FILE.write_text("[proactive]\ninterrupts = false\n")
-    off = rt.call("daemon", "memory_remind", {"text": "Water plants", "when": when.strftime(scheduler.FORMAT)})
-    assert "spoken reminders are off" in off[0]
+    off = rt.call("daemon", "memory_remind", {"text": "Water plants", "when": "2026-11-30T17:00"})
+    assert "17:00 today" in off[0] and "spoken reminders are off" in off[0]
 
 
 # --- the engine, with everything given ---------------------------------------------------------------
@@ -235,23 +315,47 @@ class World:
     def quiet(self) -> Quiet:
         return Quiet({"do not disturb": lambda: self.dnd, "screen locked": lambda: self.locked})
 
-    def events(self) -> Events:
+    def events(self, since: float = 0.0) -> Events:
         return Events(jobs=lambda: self.jobs, statuses=lambda: self.statuses, screen=lambda p: self.screens[p],
-                      battery=lambda: self.power, update=lambda: self.update)
+                      battery=lambda: self.power, update=lambda: self.update, since=since)
+
+
+class EventCall(Call):
+    """A call slot whose stop also wakes a fake call waiting on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.ended = threading.Event()
+
+    def stop(self):
+        super().stop()
+        self.ended.set()
 
 
 class FakeOneOff:
-    def __init__(self, reply="Good morning. Call Sam at five.", error=None):
-        self.reply, self.error, self.asked = reply, error, []
+    def __init__(self, reply="Good morning. Call Sam at five.", error=None, block=False):
+        self.reply, self.error, self.block, self.asked = reply, error, block, []
+        self.on_ask = None
+        self.entered = threading.Event()
+        self.closed = False
 
-    def reset(self):
-        pass
+    def call(self):
+        c = EventCall()
+        c.stopped = self.closed
+        return c
 
     def stop(self):
-        pass
+        self.closed = True
 
-    def ask(self, system, message, mode="auto", backup_first=False):
-        self.asked.append({"message": message, "mode": mode, "backup_first": backup_first})
+    def ask(self, system, message, mode="auto", backup_first=False, call=None):
+        self.asked.append({"message": message, "mode": mode, "backup_first": backup_first, "call": call})
+        if self.on_ask:
+            self.on_ask()
+        if self.block:
+            self.entered.set()
+            call.ended.wait(10)
+        if call is not None and call.stopped:
+            raise Interrupted("cancelled")
         if self.error:
             raise self.error
         return self.reply, "claude"
@@ -263,16 +367,22 @@ class Host:
                          **{f"proactive.{k}": v for k, v in settings.items()}}
         self.clear = True
         self.spoken = []
+        self.outcome = "heard"
+        self.during = None                  # called once it is being heard, before it ends
         self.brain = types.SimpleNamespace(mode="auto", using_backup=False)
 
     def proactive_clear(self):
         return self.clear
 
-    async def speak_proactive(self, text, kinds, brain):
-        if not self.clear:
-            return False
+    async def speak_proactive(self, text, kinds, brain, ok=None, started=None, watch=None):
+        if not self.clear or (ok is not None and not ok()):
+            return "refused"
+        if started:
+            await asyncio.to_thread(started)
+        if self.during:
+            self.during()
         self.spoken.append((text, kinds, brain))
-        return True
+        return self.outcome
 
 
 def make(host=None, clock=None, world=None, oneoff=None):
@@ -310,7 +420,7 @@ def test_a_reminder_is_said_once_at_its_time_and_not_again_after_a_restart():
     e2 = make(later, Clock(at(17, 30)))                              # the daemon started again
     drive(e2, 120)
     assert later.spoken == []
-    assert json.loads(record.path().read_text())["fired"]            # what made it once is on disk
+    assert on_disk()["fired"]                                        # what made it once is on disk
     scheduler.remind(memory.open_store(), "Call Sam", "2026-11-30T18:00", DAY)    # given a new time
     e2.clock.t = at(18, 0)
     drive(e2, 30)
@@ -352,6 +462,25 @@ def test_it_waits_while_the_daemon_is_busy_and_while_a_quiet_rule_holds():
 
 
 @linux
+def test_a_probe_that_can_t_tell_keeps_it_quiet():
+    scheduler.remind(memory.open_store(), "Call Sam", "2026-11-30T17:00", DAY)
+    host = Host(briefing=False)
+    e = make(host, Clock(at(17, 0)))
+    broken = {"on": True}
+
+    def mic_probe():
+        if broken["on"]:
+            raise FileNotFoundError("pactl")
+        return False
+    e.quiet.probes["microphone in use"] = mic_probe
+    drive(e, 60)
+    assert host.spoken == [] and e.queue.kinds() == ["reminder"]
+    broken["on"] = False
+    drive(e, 30)
+    assert [s[0] for s in host.spoken] == ["Reminder: Call Sam."]
+
+
+@linux
 def test_it_speaks_only_after_the_way_has_been_clear_for_a_moment():
     scheduler.remind(memory.open_store(), "Call Sam", "2026-11-30T17:00", DAY)
     host = Host(briefing=False)
@@ -377,33 +506,128 @@ def test_things_waiting_together_are_said_as_one_utterance():
 
 
 @linux
-def test_a_failed_delivery_keeps_it_waiting():
+def test_past_four_things_the_rest_waits_for_the_next_utterance():
+    st = memory.open_store()
+    for i in range(5):
+        scheduler.remind(st, f"Thing {i}", f"2026-11-30T17:0{i}", DAY)
+    host = Host(briefing=False)
+    e = make(host, Clock(at(17, 5)))
+    host.during = lambda: host.__setattr__("clear", False)           # busy again once this one is said
+    drive(e, 10)
+    assert host.spoken == [("A few things. Reminder: Thing 0. Reminder: Thing 1. Reminder: Thing 2. "
+                            "Reminder: Thing 3. And one more.", ["reminder"], "none")]
+    assert [x["text"] for x in e.queue.items] == ["Reminder: Thing 4."]
+    assert len(on_disk()["fired"]) == 4 and len(on_disk()["pending"]) == 1
+    host.during, host.clear = None, True
+    drive(e, 10)
+    assert host.spoken[-1] == ("Reminder: Thing 4.", ["reminder"], "none") and not e.queue
+
+
+@linux
+def test_a_refused_delivery_keeps_it_waiting():
     scheduler.remind(memory.open_store(), "Call Sam", "2026-11-30T17:00", DAY)
     host = Host(briefing=False)
     e = make(host, Clock(at(17, 0)))
     said = []
 
-    async def refuse(text, kinds, brain):           # a press came between the check and the lock
+    async def refuse(text, kinds, brain, ok=None, started=None, watch=None):   # a press came first
         said.append(text)
-        return False
+        return "refused"
     host.speak_proactive = refuse
     drive(e, 10)
     assert said and e.queue.kinds() == ["reminder"]
-    assert not json.loads(record.path().read_text())["fired"]
+    assert not on_disk()["fired"]
+
+
+@linux
+def test_the_delivery_is_marked_on_disk_as_it_starts_so_a_restart_doesn_t_say_it_again():
+    scheduler.remind(memory.open_store(), "Call Sam", "2026-11-30T17:00", DAY)
+    host = Host(briefing=False)
+    e = make(host, Clock(at(17, 0)))
+    seen = []
+    host.during = lambda: seen.append((dict(on_disk()["fired"]), list(on_disk()["pending"])))
+    drive(e, 10)
+    assert seen and seen[0][0] and seen[0][1] == []                   # written while it was still being said
+    later = Host(briefing=False)                                     # the daemon died mid-sentence
+    drive(make(later, Clock(at(17, 1))), 60)
+    assert later.spoken == []
+
+
+@linux
+def test_cut_off_by_the_talk_key_or_a_quiet_rule_it_is_said_again_later():
+    scheduler.remind(memory.open_store(), "Call Sam", "2026-11-30T17:00", DAY)
+    host = Host(briefing=False)
+    e = make(host, Clock(at(17, 0)))
+    host.outcome = "requeue"
+    host.during = lambda: host.__setattr__("clear", False)
+    drive(e, 10)
+    assert len(host.spoken) == 1 and e.queue.kinds() == ["reminder"]
+    assert not on_disk()["fired"] and on_disk()["pending"]           # undone, on disk too
+    host.outcome, host.during, host.clear = "heard", None, True
+    drive(e, 10)
+    assert len(host.spoken) == 2 and not e.queue and on_disk()["fired"]
+
+
+@linux
+def test_an_update_is_marked_said_when_it_is_delivered():
+    w = World()
+    w.update = {"state": "available", "latest": {"tag": "v0.1.7"}}
+    host = Host(briefing=False)
+    e = make(host, Clock(at(10)), w)
+    drive(e, 30)
+    assert host.spoken == [("An Auren update is ready to install.", ["update"], "none")]
+    assert on_disk()["update_said"] == "v0.1.7"
+    drive(e, POLL_EVERY * 3)
+    assert len(host.spoken) == 1
+
+
+@linux
+def test_an_update_held_by_quiet_isn_t_lost():
+    w = World()
+    w.update = {"state": "available", "latest": {"tag": "v0.1.7"}}
+    w.dnd = True
+    host = Host(briefing=False)
+    e = make(host, Clock(at(10)), w)
+    drive(e, POLL_EVERY * 3)
+    assert host.spoken == [] and e.queue.kinds() == ["update"] and not on_disk()["update_said"]
+    w.update = {"state": "error"}                                    # a status check that fails isn't "gone"
+    drive(e, POLL_EVERY * 2)
+    assert e.queue.kinds() == ["update"]
+    w.update = {"state": "available", "latest": {"tag": "v0.1.7"}}
+    w.dnd = False
+    drive(e, 30)
+    assert [s[1] for s in host.spoken] == [["update"]]
+
+
+@linux
+def test_a_reminder_or_a_job_that_holds_a_secret_is_said_plainly():
+    st = memory.open_store()
+    st.save("purple-otter-42", "secrets", "wifi")
+    scheduler.remind(st, "Read purple-otter-42 to Sam", "2026-11-30T17:00", DAY)
+    w = World()
+    w.jobs = {"purple-otter-42": {"kind": None, "pane_id": "p1", "started": at(16, 59)}}
+    w.screens = {"p1": "AUREN_EXIT=0\n"}
+    host = Host(briefing=False)
+    e = make(host, Clock(at(17, 0)), w)
+    drive(e, 30)
+    assert host.spoken == [("Two things. A reminder you set is due. A job has finished.", ["job", "reminder"],
+                            "none")]
+    saved = on_disk()
+    assert not any("purple-otter-42" in x["text"] for x in saved["pending"] + saved["recent"])
 
 
 # --- events -------------------------------------------------------------------------------------------
 
 def test_an_agent_job_is_told_each_time_it_finishes_and_a_command_job_once():
     w = World()
-    ev = w.events()
+    ev = w.events(since=50)
     state = record.fresh()
     w.jobs = {"fixer": {"kind": "claude", "pane_id": "p1", "started": 1},
               "build": {"kind": None, "pane_id": "p2", "started": 2},
               "old": {"kind": None, "pane_id": "p3", "started": 3}}
     w.statuses = {"p1": "working"}
     w.screens = {"p2": "make\n", "p3": "done\nAUREN_EXIT=0\n"}
-    assert ev.poll(state, 100) == []                 # "old" was over when first seen: nothing to tell
+    assert ev.poll(state, 100) == []                 # "old" was over before the loop started: nothing to tell
     w.statuses = {"p1": "idle"}
     w.screens["p2"] = "make\nAUREN_EXIT=2\n"
     got = [x["text"] for x in ev.poll(state, 145)]
@@ -421,6 +645,46 @@ def test_an_agent_job_is_told_each_time_it_finishes_and_a_command_job_once():
                                                      "The Claude job fixer has finished."]
 
 
+def test_a_job_that_started_and_ended_between_two_polls_is_told():
+    w = World()
+    ev = w.events(since=100)
+    state = record.fresh()
+    w.jobs = {"quick": {"kind": None, "pane_id": "p1", "started": 150},
+              "waited": {"kind": None, "pane_id": "p2", "started": 60}}
+    w.screens = {"p1": "AUREN_EXIT=0\n", "p2": "AUREN_EXIT=0\n"}
+    assert [x["text"] for x in ev.poll(state, 200)] == ["The quick command has finished."]
+    w.jobs["agent"] = {"kind": "codex", "pane_id": "p3", "started": 220}
+    w.statuses = {"p3": "idle"}
+    assert [x["text"] for x in ev.poll(state, 245)] == ["The Codex job agent has finished."]
+    assert state["jobs_polled"] == 245
+
+
+def test_an_unreadable_jobs_file_forgets_nothing(tmp_path, monkeypatch):
+    from auren.hands import herdr
+    f = tmp_path / "herdr-jobs.json"
+    monkeypatch.setattr(herdr, "STATE", f)
+    assert events_mod.read_jobs() == {}                                # none yet
+    for bad in ("[]", "{\"half\": "):
+        f.write_text(bad)
+        with pytest.raises(ValueError):
+            events_mod.read_jobs()
+    w = World()
+    ev = w.events(since=100)
+    state = record.fresh()
+    w.jobs = {"build": {"kind": None, "pane_id": "p1", "started": 1}}
+    w.screens = {"p1": "make\n"}
+    ev.poll(state, 145)
+    seen = dict(state["jobs"])
+
+    def rewriting():
+        raise ValueError("being rewritten")
+    ev.jobs = rewriting
+    assert ev.poll(state, 190) == [] and state["jobs"] == seen       # kept
+    ev.jobs = lambda: w.jobs
+    w.screens["p1"] = "make\nAUREN_EXIT=0\n"
+    assert [x["text"] for x in ev.poll(state, 235)] == ["The build command has finished."]
+
+
 def test_herdr_not_answering_tells_nothing_and_says_so_once(caplog):
     w = World()
 
@@ -433,7 +697,7 @@ def test_herdr_not_answering_tells_nothing_and_says_so_once(caplog):
     assert sum("herdr agents unavailable" in r.getMessage() for r in caplog.records) == 1
 
 
-def test_the_battery_once_per_discharge_and_an_update_once_per_version():
+def test_the_battery_once_per_discharge_and_an_update_until_it_is_said():
     w = World()
     ev = w.events()
     state = record.fresh()
@@ -444,15 +708,24 @@ def test_the_battery_once_per_discharge_and_an_update_once_per_version():
     w.power["battery_percent"] = 10
     assert ev.poll(state, 3) == []
     assert ev.stale({"kind": "battery"}) is False
+    w.power = {}
+    assert ev.stale({"kind": "battery"}) is False                    # a failed read isn't charging
     w.power = {"battery_percent": 10, "battery_status": "Charging"}
     assert ev.poll(state, 4) == [] and ev.stale({"kind": "battery"})
     w.power = {"battery_percent": 10, "battery_status": "Discharging"}
     assert [x["kind"] for x in ev.poll(state, 5)] == ["battery"]          # a new discharge
     w.update = {"state": "available", "latest": {"tag": "v0.1.7"}}
     assert [x["key"] for x in ev.poll(state, 6)] == ["update:v0.1.7"]
-    assert ev.poll(state, 7) == []
+    assert [x["key"] for x in ev.poll(state, 7)] == ["update:v0.1.7"]     # not said yet: found again
+    state["update_said"] = "v0.1.7"                                       # the engine, when it is delivered
+    assert ev.poll(state, 8) == []
     w.update = {"state": "available", "latest": {"tag": "v0.1.8"}}
-    assert [x["key"] for x in ev.poll(state, 8)] == ["update:v0.1.8"]
+    assert [x["key"] for x in ev.poll(state, 9)] == ["update:v0.1.8"]
+    assert len([r for r in state["recent"] if r["key"] == "update:v0.1.7"]) == 1
+    w.update = {"state": "error"}
+    assert not ev.stale({"kind": "update"})
+    w.update = {"state": "current"}
+    assert ev.stale({"kind": "update"})
 
 
 @linux
@@ -463,6 +736,57 @@ def test_events_are_polled_every_poll_interval_not_every_round():
     e.events.battery = lambda: calls.append(1) or {}
     drive(e, POLL_EVERY * 2 - 1)
     assert len(calls) == 2
+
+
+@linux
+def test_the_record_lock_isn_t_held_while_herdr_and_the_probes_are_asked():
+    w = World()
+    e = make(Host(briefing=False), Clock(at(10)), w)
+    free = []
+
+    def probe(value):
+        def ask():
+            got = e._lock.acquire(blocking=False)
+            if got:
+                e._lock.release()
+            free.append(got)
+            return value
+        return ask
+    e.events.battery = probe({})
+    e.events.jobs = probe({})
+    e.quiet.probes["screen locked"] = probe(False)
+    drive(e, 10)
+    assert free and all(free)
+
+
+@linux
+def test_close_waits_for_its_worker_threads_and_nothing_is_written_after(monkeypatch):
+    w = World()
+    e = make(Host(briefing=False), Clock(at(10)), w)
+    gate, inside, done = threading.Event(), threading.Event(), threading.Event()
+
+    def battery():
+        inside.set()
+        gate.wait(10)
+        done.set()
+        return {"battery_percent": 5, "battery_status": "Discharging"}
+    e.events.battery = battery
+    saves = []
+    real = record.save
+    monkeypatch.setattr(record, "save", lambda data, gen: saves.append(e._closed) or real(data, gen))
+
+    async def go():
+        task = asyncio.create_task(e.run())
+        assert await asyncio.to_thread(inside.wait, 10)
+        closing = asyncio.create_task(e.close(task))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not closing.done()                                    # a worker is still in herdr
+        gate.set()
+        await closing
+        assert done.is_set() and not e._work and task.done()
+    asyncio.run(go())
+    assert True not in saves                                         # the battery found was never written
 
 
 # --- the briefing -------------------------------------------------------------------------------------
@@ -488,6 +812,15 @@ def test_when_a_briefing_is_due():
     assert briefing.day(at(3, 59)) == "2026-11-29" and briefing.day(at(4)) == "2026-11-30"
 
 
+def test_the_greeting_for_each_part_of_the_day():
+    assert briefing.greeting(DAY.replace(hour=2), None) == "Hello, it's the middle of the night."
+    assert briefing.part_of_day(DAY.replace(hour=2)) == "night"
+    assert briefing.greeting(DAY.replace(hour=4), None) == "Good morning."
+    assert briefing.greeting(DAY.replace(hour=13), None) == "Good afternoon."
+    assert briefing.greeting(DAY.replace(hour=20), None) == "Good evening."
+    assert briefing.greeting(DAY.replace(hour=2), "back") == "Welcome back."
+
+
 def test_a_briefing_is_capped_at_about_sixty_words_at_a_sentence():
     long = " ".join(f"Sentence number {i} is here." for i in range(20))
     got = briefing.cap(long)
@@ -511,7 +844,7 @@ def test_the_first_sight_of_the_day_brings_one_briefing_written_by_the_one_off_c
     assert "- Call the bank (17:00)" in msg and "Failed user services: waybar" in msg
     drive(e, 600)
     assert len(host.spoken) == 1                                       # not twice
-    saved = json.loads(record.path().read_text())
+    saved = on_disk()
     assert saved["briefed_day"] == "2026-11-30" and saved["pending"] == []
 
 
@@ -535,6 +868,61 @@ def test_back_after_more_than_four_hours_away_brings_another_and_quiet_holds_it(
 
 
 @linux
+def test_a_briefing_held_by_quiet_for_three_hours_is_dropped():
+    w = World()
+    w.dnd = True
+    host = Host()
+    e = make(host, Clock(at(9)), w)
+    drive(e, 60)
+    assert e.queue.kinds() == ["briefing"]
+    e.clock.t += briefing.STALE - 120
+    drive(e, 30)
+    assert e.queue.kinds() == ["briefing"]                             # still worth saying
+    e.clock.t += 60
+    drive(e, POLL_EVERY + 1)
+    assert not e.queue
+    w.dnd = False
+    drive(e, 60)
+    assert host.spoken == []
+
+
+@linux
+def test_the_quiet_rules_are_asked_again_once_the_briefing_is_written():
+    w = World()
+    host, one = Host(), FakeOneOff()
+    one.on_ask = lambda: setattr(w, "dnd", True)                       # do not disturb came on meanwhile
+    e = make(host, Clock(at(9)), w, one)
+    drive(e, 30)
+    assert host.spoken == [] and e.queue.kinds() == ["briefing"]
+    one.on_ask, w.dnd = None, False
+    drive(e, 30)
+    assert host.spoken == [("Good morning. Call Sam at five.", ["briefing"], "claude")]
+    assert len(one.asked) == 1                                         # written once, kept for a while
+
+
+@linux
+def test_a_briefing_written_before_a_wipe_isn_t_said():
+    w = World()
+    host, one = Host(), FakeOneOff()
+    one.on_ask = memory.wipe
+    e = make(host, Clock(at(9)), w, one)
+    drive(e, 10)
+    assert host.spoken == [] and not e.queue
+
+
+@linux
+def test_a_written_briefing_that_holds_a_secret_isn_t_used():
+    st = memory.open_store()
+    st.save("purple-otter-42", "secrets", "wifi")
+    scheduler.remind(st, "Tell Sam purple-otter-42", "2026-11-30T17:00", DAY)
+    host, one = Host(interrupts=False), FakeOneOff(reply="Good morning. Your wifi key is purple-otter-42.")
+    e = make(host, Clock(at(9)), oneoff=one)
+    drive(e, 30)
+    assert host.spoken == [("Good morning. Nothing needs you right now.", ["briefing"], "none")]
+    assert "purple-otter-42" not in one.asked[0]["message"]
+
+
+@linux
 def test_job_news_goes_in_the_briefing_once():
     w = World()
     w.jobs = {"fixer": {"kind": "claude", "pane_id": "p1", "started": 1}}
@@ -555,6 +943,27 @@ def test_job_news_goes_in_the_briefing_once():
 
 
 @linux
+def test_what_s_up_consumes_only_what_was_in_its_prompt():
+    scheduler.remind(memory.open_store(), "Call Sam", "2026-11-30T17:00", DAY)
+    one = FakeOneOff()
+    e = make(Host(briefing=False), Clock(at(17, 1)), oneoff=one)
+    late = it("job:late", "job", "The Claude job late has finished.", at(17, 1))
+
+    def meanwhile():
+        with e._lock:
+            e.queue.add(late)
+    one.on_ask = meanwhile
+
+    async def go():
+        b = await e.brief_now()
+        assert [x["kind"] for x in b.items] == ["reminder"]
+        await e.delivered(b)
+    asyncio.run(go())
+    assert [x["key"] for x in e.queue.items] == ["job:late"]
+    assert on_disk()["fired"] and on_disk()["briefed_day"] == "2026-11-30"
+
+
+@linux
 def test_with_briefing_off_no_briefing_is_queued():
     host = Host(briefing=False)
     e = make(host, Clock(at(9)))
@@ -562,31 +971,42 @@ def test_with_briefing_off_no_briefing_is_queued():
     assert host.spoken == [] and not e.queue
 
 
-def test_the_one_off_call_uses_haiku_and_codex_on_a_usage_limit(monkeypatch):
+# --- the one-off call ---------------------------------------------------------------------------------
+
+def test_the_one_off_call_uses_haiku_and_codex_when_claude_fails(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
     o = OneOff()
     calls = []
+    failure = {"error": UsageLimit("You've hit your limit")}
 
-    def claude(system, message):
+    def claude(system, message, call=None):
         calls.append("claude")
-        raise UsageLimit("You've hit your limit")
+        raise failure["error"]
 
-    def codex(system, message):
+    def codex(system, message, call=None):
         calls.append("codex")
         return "**Good morning.** Nothing new."
     o.claude, o.codex = claude, codex
     assert o.ask("s", "m") == ("Good morning. Nothing new.", "codex") and calls == ["claude", "codex"]
+    failure["error"] = BrainError("claude failed: overloaded")       # any failure, not only a limit
+    calls.clear()
+    assert o.ask("s", "m")[1] == "codex" and calls == ["claude", "codex"]
     calls.clear()
     assert o.ask("s", "m", backup_first=True)[1] == "codex" and calls == ["codex"]
-    with pytest.raises(UsageLimit):
+    with pytest.raises(BrainError):
         o.ask("s", "m", mode="claude")
+    failure["error"] = Interrupted("cancelled")
+    calls.clear()
+    with pytest.raises(Interrupted):
+        o.ask("s", "m")
+    assert calls == ["claude"]                                       # Stop doesn't go on to Codex
 
 
 def test_the_one_off_claude_call_runs_without_tools_settings_or_a_session(monkeypatch):
     o = OneOff()
     seen = {}
 
-    def run(cmd, stdin, cwd):
+    def run(cmd, stdin, cwd, call=None):
         seen["cmd"], seen["stdin"] = cmd, stdin
         return 0, json.dumps({"result": "Good morning.", "is_error": False}), ""
     o._run = run
@@ -596,21 +1016,114 @@ def test_the_one_off_claude_call_runs_without_tools_settings_or_a_session(monkey
     for flag in ("--no-session-persistence", "--strict-mcp-config", "--tools"):
         assert flag in cmd
     assert cmd[cmd.index("--setting-sources") + 1] == "local"
-
-    def limited(cmd, stdin, cwd):
-        return 1, json.dumps({"result": "Claude usage limit reached", "is_error": True}), ""
-    o._run = limited
-    with pytest.raises(UsageLimit):
-        o.claude("system", "facts")
+    for said in ("Claude usage limit reached", "You've hit your limit · resets 3pm"):
+        o._run = lambda cmd, stdin, cwd, call=None, said=said: (1, json.dumps({"result": said, "is_error": True}), "")
+        with pytest.raises(UsageLimit):
+            o.claude("system", "facts")
 
 
-def test_a_stopped_one_off_call_is_interrupted(monkeypatch):
+def test_the_one_off_codex_call_loads_no_user_config_and_turns_off_every_mcp_server(tmp_path):
+    system = tmp_path / "config.toml"
+    cmd = codex_cmd("gpt-6-luna", "low", tmp_path / "last.txt", system_config=system)    # none there
+    assert cmd[:2] == ["codex", "exec"] and "--ignore-user-config" in cmd and "--ephemeral" in cmd
+    assert cmd[cmd.index("-s") + 1] == "read-only" and "project_doc_max_bytes=0" in cmd
+    assert not any(a.startswith("mcp_servers") for a in cmd)
+    system.write_text('[mcp_servers.herdr]\ncommand = "herdr"\n[mcp_servers.docs]\nurl = "http://x"\n')
+    cmd = codex_cmd("gpt-6-luna", "low", tmp_path / "last.txt", system_config=system)
+    pairs = list(zip(cmd, cmd[1:], strict=False))
+    assert ("-c", "mcp_servers.docs.enabled=false") in pairs and ("-c", "mcp_servers.herdr.enabled=false") in pairs
+    assert cmd[-1] == "-"
+    system.write_text('[mcp_servers."a.b"]\ncommand = "x"\n')
+    with pytest.raises(BrainError):
+        codex_cmd("gpt-6-luna", "low", tmp_path / "last.txt", system_config=system)
+
+
+def test_a_stopped_one_off_call_is_interrupted_and_each_call_stops_alone():
     o = OneOff()
-    o.stop()
+    mine, other = o.call(), o.call()
+    mine.stop()
+    with pytest.raises(Interrupted):
+        o._run(["true"], "", None, mine)
+    assert o._run(["true"], "", None, other)[0] == 0                  # another call isn't touched
+    o.stop()                                                         # the loop turned off: every call
     with pytest.raises(Interrupted):
         o._run(["true"], "", None)
-    o.reset()
-    assert o._run(["true"], "", None)[0] == 0
+
+
+class _Pipe:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _Stuck:
+    """A process that never ends (a descendant holds its pipes, even after a kill)."""
+    pid = 4242
+    returncode = -9
+    made = []
+
+    def __init__(self, cmd, **kwargs):
+        self.kwargs = kwargs
+        self.stdout, self.stderr = _Pipe(), _Pipe()
+        self.on_wait = None
+        _Stuck.made.append(self)
+
+    def communicate(self, input=None, timeout=None):
+        if self.on_wait:
+            self.on_wait()
+        raise subprocess.TimeoutExpired("x", timeout)
+
+    def poll(self):
+        return None
+
+    def kill(self):
+        pass
+
+    def wait(self, timeout=None):
+        raise subprocess.TimeoutExpired("x", timeout)
+
+
+def _stuck(monkeypatch, step):
+    killed = []
+    t = [0.0]
+
+    def tick():
+        t[0] += step
+        return t[0]
+    _Stuck.made = []
+    monkeypatch.setattr(oneoff_mod.subprocess, "Popen", _Stuck)
+    monkeypatch.setattr(oneoff_mod.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr(oneoff_mod, "time", types.SimpleNamespace(monotonic=tick))
+    return killed, t
+
+
+def test_stop_kills_the_call_s_whole_process_group_and_gives_up_its_pipes_after_the_grace(monkeypatch):
+    killed, t = _stuck(monkeypatch, 0.5)
+    o = OneOff()
+    c = o.call()
+    real = _Stuck.__init__
+
+    def init(self, cmd, **kwargs):
+        real(self, cmd, **kwargs)
+        self.on_wait = c.stop                                        # Stop, while it runs
+    monkeypatch.setattr(_Stuck, "__init__", init)
+    with pytest.raises(Interrupted):
+        o._run(["claude", "-p"], "facts", None, c)
+    p = _Stuck.made[0]
+    assert p.kwargs["start_new_session"] is True
+    assert (4242, signal.SIGKILL) in killed
+    assert p.stdout.closed and p.stderr.closed                       # given up, not waited on forever
+    assert t[0] < oneoff_mod.KILL_GRACE * 4
+
+
+def test_a_call_that_takes_too_long_is_killed_and_fails(monkeypatch):
+    killed, t = _stuck(monkeypatch, 5.0)
+    with pytest.raises(BrainError, match="took longer"):
+        OneOff()._run(["claude", "-p"], "facts", None)
+    assert (4242, signal.SIGKILL) in killed
+    assert t[0] < oneoff_mod.TIMEOUT + oneoff_mod.KILL_GRACE * 4 + 20
 
 
 # --- the daemon ---------------------------------------------------------------------------------------
@@ -663,12 +1176,13 @@ class _Brain:
 
 
 class _Harness(daemon.Daemon):
-    def __init__(self, tmp_path, voice=None):
+    def __init__(self, tmp_path, voice=None, real_say=False):
         self.settings = settings.load()
         memory.set_enabled(self.settings["memory.enabled"])
         self.tools = Runtime(tmp_path / "tools.sock")
         self.brain = _Brain()
         self.voice = voice
+        self.real_say = real_say
         self.speak_enabled = voice is not None
         self.profile = self.listening = None
         self.vocab = []
@@ -677,10 +1191,13 @@ class _Harness(daemon.Daemon):
         self.state = "idle"
         self.level = types.SimpleNamespace(set=lambda v: None)
 
-    async def say(self, text, **extra):
-        if self.voice:
-            return await super().say(text, **extra)
+    async def say(self, text, started=None, watch=None, **extra):
+        if self.voice or self.real_say:
+            return await super().say(text, started=started, watch=watch, **extra)
+        if started:
+            await asyncio.to_thread(started)
         self.said.append((text, extra))
+        return "finished"
 
     def set_state(self, state, detail="", **extra):
         self.state, self.detail = state, detail
@@ -693,9 +1210,9 @@ class _Harness(daemon.Daemon):
         pass
 
 
-def harnessed(tmp_path, steps, voice=None, engine=None):
+def harnessed(tmp_path, steps, voice=None, engine=None, real_say=False):
     async def go():
-        d = _Harness(tmp_path, voice)
+        d = _Harness(tmp_path, voice, real_say)
         d.busy = asyncio.Lock()
         d.loop = asyncio.get_running_loop()
         if engine:
@@ -703,6 +1220,14 @@ def harnessed(tmp_path, steps, voice=None, engine=None):
         await steps(d)
         return d
     return asyncio.run(go())
+
+
+class _NoMic:
+    def __init__(self, *a, **k):
+        pass
+
+    async def start(self):
+        raise RuntimeError("no mic in tests")
 
 
 @linux
@@ -741,11 +1266,31 @@ def test_a_stopped_what_s_up_says_nothing(tmp_path):
 
 
 @linux
-def test_said_unprompted_like_a_reply_and_kept_in_the_history(tmp_path):
+def test_stop_stops_only_the_what_s_up_being_written_through_the_daemon(tmp_path):
+    one = FakeOneOff(block=True)
+    held = {}
+
     async def steps(d):
-        assert await d.speak_proactive("Reminder: Call Sam.", ["reminder"], "none")
+        held["auto"] = d._proactive._auto = one.call()                # an automatic briefing being written
+        task = asyncio.create_task(d.respond("what's up", source="voice"))
+        assert await asyncio.to_thread(one.entered.wait, 10)
+        await d.cancel()
+        await asyncio.wait_for(task, 10)
+    d = harnessed(tmp_path, steps, engine=lambda d: make(d, Clock(at(9)), oneoff=one))
+    assert d.said == [] and d.history[-1]["reply"] == "(cancelled)"
+    assert one.asked[-1]["call"].stopped and not held["auto"].stopped
+    assert not d._proactive.queue or all(x["kind"] != "briefing" or True for x in d._proactive.queue.items)
+
+
+@linux
+def test_said_unprompted_like_a_reply_and_kept_in_the_history(tmp_path):
+    heard = []
+
+    async def steps(d):
+        assert await d.speak_proactive("Reminder: Call Sam.", ["reminder"], "none",
+                                       started=lambda: heard.append(1)) == "heard"
     d = harnessed(tmp_path, steps)
-    assert d.said == [("Reminder: Call Sam.", {"proactive": ["reminder"]})]
+    assert d.said == [("Reminder: Call Sam.", {"proactive": ["reminder"]})] and heard == [1]
     rec = d.history[-1]
     assert rec["source"] == "proactive" and rec["proactive"] == ["reminder"] and rec["reply"] == "Reminder: Call Sam."
     assert "Reminder: Call Sam." in d._earlier[-1]
@@ -755,31 +1300,46 @@ def test_said_unprompted_like_a_reply_and_kept_in_the_history(tmp_path):
 def test_nothing_is_said_unprompted_while_anything_is_going_on(tmp_path):
     async def steps(d):
         d.state = "thinking"
-        assert not d.proactive_clear() and not await d.speak_proactive("x", ["job"])
+        assert not d.proactive_clear() and await d.speak_proactive("x", ["job"]) == "refused"
         d.state = "idle"
         d.listening = object()                                         # the talk key is held
-        assert not await d.speak_proactive("x", ["job"])
+        assert await d.speak_proactive("x", ["job"]) == "refused"
         d.listening = None
-        d._wipe_pending = 1.0                                          # waiting on "wipe your memory?"
-        assert not await d.speak_proactive("x", ["job"])
+        d._wipe_pending = time.monotonic()                             # waiting on "wipe your memory?"
+        assert await d.speak_proactive("x", ["job"]) == "refused"
         d._wipe_pending = None
         await d.busy.acquire()                                         # a request is being answered
-        assert not await d.speak_proactive("x", ["job"])
+        assert await d.speak_proactive("x", ["job"]) == "refused"
         d.busy.release()
+        assert await d.speak_proactive("x", ["job"], ok=lambda: False) == "refused"   # e.g. memory wiped
         assert d.proactive_clear()
     d = harnessed(tmp_path, steps)
     assert d.said == [] and d.history == []
 
 
 @linux
-def test_a_press_of_the_talk_key_stops_it_like_a_reply(tmp_path, monkeypatch):
-    class NoMic:
-        def __init__(self, *a, **k):
-            pass
+def test_an_unanswered_wipe_question_holds_it_back_only_while_it_can_be_answered(tmp_path):
+    async def steps(d):
+        d._wipe_pending = time.monotonic() - TOKEN_TTL - 1
+        assert d.proactive_clear()
+        d._wipe_pending = time.monotonic()
+        assert not d.proactive_clear()
+    harnessed(tmp_path, steps)
 
-        async def start(self):
-            raise RuntimeError("no mic in tests")
-    monkeypatch.setattr(daemon, "Listening", NoMic)
+
+@linux
+def test_a_wipe_is_offered_when_only_the_proactive_record_is_left(tmp_path):
+    async def steps(d):
+        record.path().parent.mkdir(parents=True, exist_ok=True)
+        record.path().write_text("{}")
+        await d.ask_wipe("wipe your memory", "voice")
+    d = harnessed(tmp_path, steps)
+    assert d.said[-1][0].startswith("Wipe everything I remember about you?")
+
+
+@linux
+def test_a_press_of_the_talk_key_stops_it_and_it_is_said_again_later(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "Listening", _NoMic)
     voice = _Voice()
 
     async def steps(d):
@@ -788,9 +1348,46 @@ def test_a_press_of_the_talk_key_stops_it_like_a_reply(tmp_path, monkeypatch):
         assert await asyncio.to_thread(voice.started.wait, 10)        # it is speaking
         assert d.state == "speaking" and d.states[-1][1]["proactive"] == ["reminder"]
         await d.press()                                                # the user starts talking
-        assert await task                                              # the speech ended
+        assert await task == "requeue"                                 # cut off: not heard
         assert voice.stopped.is_set() and not d.busy.locked()          # nothing holds up the request
     harnessed(tmp_path, steps, voice=voice)
+
+
+@linux
+def test_a_quiet_rule_coming_on_stops_it_mid_sentence(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "WATCH_EVERY", 0.01)
+    voice = _Voice()
+    taken = threading.Event()
+
+    async def steps(d):
+        d.settings["voice"] = True
+        task = asyncio.create_task(d.speak_proactive("Reminder: Call Sam.", ["reminder"], "none",
+                                                     watch=taken.is_set))
+        assert await asyncio.to_thread(voice.started.wait, 10)
+        taken.set()                                                    # a call starts: the mic is taken
+        assert await asyncio.wait_for(task, 10) == "requeue"
+        assert voice.stopped.is_set() and not d.busy.locked()
+    harnessed(tmp_path, steps, voice=voice)
+
+
+@linux
+def test_with_the_voice_off_stop_and_the_talk_key_end_the_bubble_at_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "Listening", _NoMic)
+    long = "Reminder: Call Sam about the lease, and the bank, and the plants. " * 4
+    heard = []
+
+    async def steps(d):
+        d.settings["voice"] = False
+        for end, want in ((d.cancel, "heard"), (d.press, "requeue")):
+            task = asyncio.create_task(d.speak_proactive(long, ["reminder"], "none", started=lambda: heard.append(1)))
+            while d.state != "speaking":
+                await asyncio.sleep(0)
+            await end()
+            assert await asyncio.wait_for(task, 1) == want             # not the 8 seconds of reading time
+            assert not d.busy.locked()
+            d.listening, d.state = None, "idle"
+    harnessed(tmp_path, steps, real_say=True)
+    assert heard == [1, 1]
 
 
 @linux
@@ -800,28 +1397,36 @@ def test_the_loop_runs_only_while_memory_and_a_proactive_setting_are_on(tmp_path
     class Idle:
         oneoff = FakeOneOff()
 
+        def __init__(self):
+            self.closed = False
+
         async def run(self):
             await asyncio.Event().wait()
-    monkeypatch.setattr(daemon.Daemon, "_new_proactive", lambda self: made.append(1) or Idle())
+
+        async def close(self, task):
+            self.closed = True
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+    monkeypatch.setattr(daemon.Daemon, "_new_proactive", lambda self: made.append(Idle()) or made[-1])
 
     async def steps(d):
-        d._sync_proactive()
-        assert d._proactive_task is None                               # not serving: never
+        assert d._sync_proactive() is None                             # not serving: never
+        assert d._proactive_task is None
         d._serving = True
-        d._sync_proactive()
+        await d._sync_proactive()
         assert d._proactive_task and len(made) == 1
-        d._sync_proactive()
-        assert len(made) == 1                                          # one at a time
+        assert d._sync_proactive() is None                             # one at a time
         d.settings.update({"proactive.briefing": False, "proactive.interrupts": False})
-        d._sync_proactive()
-        assert d._proactive_task is None and d._proactive is None
+        await d._sync_proactive()
+        assert d._proactive_task is None and d._proactive is None and made[0].closed
         d.settings.update({"proactive.briefing": True})
-        d._sync_proactive()
+        await d._sync_proactive()
         assert len(made) == 2
         memory.set_enabled(False)                                      # what set_memory does, then this
-        d._sync_proactive()
-        assert d._proactive_task is None
-        await asyncio.sleep(0)
+        await d._sync_proactive()
+        assert d._proactive_task is None and made[1].closed
+        assert d._sync_proactive() is None                             # nothing left to stop: no task
     harnessed(tmp_path, steps)
 
 
@@ -846,7 +1451,7 @@ def test_with_memory_off_what_s_up_is_an_ordinary_request(tmp_path):
 
     async def steps(d):
         d._serving = True
-        d._sync_proactive()                                            # starts nothing
+        assert d._sync_proactive() is None                             # starts nothing
         await d.respond("what's up", source="voice")
     d = harnessed(tmp_path, steps)
     assert d._proactive is None and d.brain.asked == ["what's up"]

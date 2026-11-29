@@ -6,37 +6,43 @@ Like everything here it needs memory on, and it never runs on macOS.
 
 - A beat comes every `heartbeat_minutes` (30), the first one that long after the loop starts, so a
   restart doesn't bring a call. The engine's round drives it (`sync`), with the engine's clock.
-- At most `daily_cap` (3) remarks a day are said, with days starting at 4 am, as for the briefing. Once
-  the day's remarks are said, no call is made until the next day.
+- At most `daily_cap` (3) remarks a day are heard, with days starting at 4 am, as for the briefing. Once
+  the day's remarks are heard, no call is made until the next day.
 - A beat is put off, without a call, while the daemon is busy or a quiet rule holds, and tried again
   every RETRY seconds until the way is clear.
-- The call (oneoff.py, its own OneOff, so a Stop of the briefing never stops it nor the other way round)
-  gets the time, the core, the open loops and the recent events. It answers NOTHING, and Auren keeps
-  silent, or one short remark, which is queued like any other item (kind "heartbeat") and said through the
-  same quiet rules. While both brains are limited, the beat just skips its turn.
+- The call (oneoff.py, the engine's OneOff with a call slot of its own, so a Stop of the briefing never
+  stops it nor the other way round) gets the time, the core, the open loops and the recent events. It
+  answers NOTHING, and Auren keeps silent, or one short remark, which is queued like any other item (kind
+  "heartbeat") and said through the same quiet rules. While both brains are limited, the beat just skips
+  its turn.
 - Secrets: a loop, an event or a core line that holds a secret's value (memory/guard.py) is left out of
   the call, and a remark that holds one is dropped. A remark is checked again just before it is said
   (`ready`), and so before it reaches the speech or the history.
 - Just before it is said it also checks that memory is still on, in the generation the remark was written
   in (not wiped or switched off and on since), that the heartbeat is still on and the day's cap not
   reached. A remark left in the record by an earlier run of the daemon isn't said.
+- It is delivered as everything else is (engine.py): marked as it starts to be heard (`marked`, which
+  counts it toward the day's cap), and put back by the talk key or a quiet rule (`unmarked`), so only a
+  remark heard counts. A remark taken into a briefing isn't counted: the briefing says what matters.
 - Turned off (the setting, memory off, the loop stopped) while a beat runs: the call is stopped, its
-  task cancelled and awaited, thread and all (`close`), and nothing it found is said.
+  task cancelled and awaited, thread and all (`close`), and nothing it found is said. Its threads are the
+  engine's, so the engine's close() waits for them too.
 
-Its one record is `heartbeat` in the proactive record: {"day": <the day>, "said": <remarks said that day>}.
+Its one record is `heartbeat` in the proactive record: {"day": <the day>, "said": <remarks heard that day>}.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import datetime as dt
 import logging
 
 from .. import memory
 from ..brain import BrainError, Interrupted
 from . import briefing, heartbeat_on, scheduler
-from .oneoff import OneOff
+from .oneoff import Call
 
 log = logging.getLogger("auren")
 RETRY = 60.0                    # seconds before a beat put off (busy, quiet) is tried again
@@ -78,6 +84,15 @@ def remark(text: str) -> str | None:
     return briefing.cap(text, MAX_WORDS)
 
 
+def _local(due: str) -> str:
+    """A loop's due time as local "YYYY-MM-DD HH:MM" (it may be kept with an offset), or as written."""
+    try:
+        d = dt.datetime.fromisoformat(due)
+    except ValueError:
+        return due.replace("T", " ")
+    return (d.astimezone() if d.tzinfo else d).strftime("%Y-%m-%d %H:%M")
+
+
 def message(when: dt.datetime, core: str, loops: list[str], events: list[str], said: list[str]) -> str:
     lines = [f"Now: {when.strftime('%A %d %B, %H:%M')}",
              "What you know about the user:\n" + (core.strip() or "- nothing saved"),
@@ -90,14 +105,12 @@ def message(when: dt.datetime, core: str, loops: list[str], events: list[str], s
 
 class Heartbeat:
     """The heartbeat of one proactive engine. `engine` gives the host (settings, brain, proactive_clear),
-    the quiet rules, the record and the queue."""
+    the quiet rules, the one-off calls, the record, the queue and its worker threads."""
 
-    def __init__(self, engine, oneoff: OneOff | None = None):
+    def __init__(self, engine):
         self.engine = engine
-        s = engine.host.settings
-        self.oneoff = oneoff or OneOff(claude_model="haiku", codex_model=s.get("brain.codex_model", "gpt-6-luna"),
-                                       codex_effort="low")
         self._task: asyncio.Task | None = None
+        self._call: Call | None = None              # the beat's call, while it runs
         self._next: float | None = None
         self._made: dict[str, int] = {}             # remark key -> the memory generation it was written in
         self._said: list[str] = []                  # today's remarks, so the next call doesn't repeat one
@@ -110,6 +123,11 @@ class Heartbeat:
     @property
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
+
+    def allowed(self) -> bool:
+        """May a remark be said now? (The engine asks it of each item of this kind, as for its settings.)"""
+        e = self.engine
+        return self.on and said_today(e.state or {}, e.clock()) < cap(e.host.settings)
 
     # --- driven by the engine's round ---------------------------------------------------------------
 
@@ -138,27 +156,38 @@ class Heartbeat:
         remark of it is left waiting."""
         task, self._task, self._next = self._task, None, None
         if task is not None and not task.done():
-            self.oneoff.stop()
+            self._stop_call()
             task.cancel()
         if task is not None:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-        self._drop()
-
-    def _drop(self) -> None:
         self._made.clear()
         e = self.engine
         with e._lock:
-            if e.queue.drop(lambda it: it.get("kind") != KIND):
-                e._save()
+            dropped = e.queue.drop(lambda it: it.get("kind") != KIND)
+        if dropped and not e._closed:
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._thread(e._save)
+
+    def _stop_call(self) -> None:
+        call = self._call
+        if call is not None:
+            call.stop()
 
     async def _thread(self, fn, *args):
-        """fn in a thread. Cancelled meanwhile, it stops the call and waits for the thread before going."""
-        fut = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+        """fn in one of the engine's worker threads (its close() waits for them). Cancelled meanwhile, it
+        stops the call and waits for the thread before going."""
+        e = self.engine
+        if e._closed:
+            raise asyncio.CancelledError
+        f = e._pool.submit(fn, *args)
+        e._work.add(f)
+        f.add_done_callback(e._work.discard)
+        fut = asyncio.wrap_future(f)
         try:
             return await asyncio.shield(fut)
         except asyncio.CancelledError:
-            self.oneoff.stop()
+            self._stop_call()
             with contextlib.suppress(BaseException):
                 await fut
             raise
@@ -170,7 +199,7 @@ class Heartbeat:
         e = self.engine
         if not self.on:
             return "off"
-        if said_today(e.state, now) >= cap(e.host.settings):
+        if said_today(e.state or {}, now) >= cap(e.host.settings):
             return "capped"
         if not e.host.proactive_clear():
             self._next = now + RETRY
@@ -184,16 +213,20 @@ class Heartbeat:
         if got is None:
             return "off"
         gen, text = got
-        self.oneoff.reset()
         brain = getattr(e.host, "brain", None)
+        self._call = call = e.oneoff.call()
         try:
-            answer, used = await self._thread(self.oneoff.ask, SYSTEM, text, getattr(brain, "mode", "auto"),
-                                              bool(getattr(brain, "using_backup", False)))
+            answer, used = await self._thread(e.oneoff.ask, SYSTEM, text, getattr(brain, "mode", "auto"),
+                                              bool(getattr(brain, "using_backup", False)), call)
         except Interrupted:
             return "off"
         except BrainError as err:                   # both brains limited, or neither answering: skip the turn
             log.info("heartbeat: skipped, no brain answered: %s", err)
             return "failed"
+        finally:
+            self._call = None
+        if call.stopped:
+            return "off"
         said = remark(answer)
         if said is None:
             log.info("heartbeat: nothing worth saying (%s)", used)
@@ -217,11 +250,11 @@ class Heartbeat:
             for f in st.facts([scheduler.LOOPS]):
                 if guard.holds_fact(f.text, f.file):
                     continue
-                due = f.fields.get("due", "")
-                loops.append(f"{f.text} (due {due.replace('T', ' ')})" if due else f.text)
+                due = _local(f.fields.get("due", ""))
+                loops.append(f"{f.text} (due {due})" if due else f.text)
         with e._lock:
             events = [f"{r['text']}{'' if r.get('said') else ' (not yet told)'}"
-                      for r in e.state.get("recent", []) if r.get("text")]
+                      for r in (e.state or {}).get("recent", []) if r.get("text")]
             today = briefing.day(now)
             if self._said_day != today:
                 self._said_day, self._said = today, []
@@ -231,6 +264,7 @@ class Heartbeat:
         return gen, message(when, core, loops[:20], events, said)
 
     def _queue(self, text: str, gen: int, now: float) -> str:
+        """Queue the remark (blocking: the guard and the write)."""
         e = self.engine
         with memory.LOCK:
             if not memory.enabled() or memory.generation() != gen or not self.on:
@@ -239,38 +273,39 @@ class Heartbeat:
                 log.warning("heartbeat: a remark held a secret: dropped")
                 return "secret"
         with e._lock:
-            if memory.generation() != e.gen:
+            if e._closed or memory.generation() != e.gen:
                 return "changed"
             key = f"{KIND}:{now:.0f}"
             e.queue.drop(lambda it: it.get("kind") != KIND)          # one remark waits at a time: the newest
             e.queue.add({"key": key, "kind": KIND, "text": text, "at": now})
             self._made = {key: gen}
-            e._save()
+        e._save()
         log.info("heartbeat: queued a remark")
         return "queued"
 
-    # --- just before it is said, and once it is ----------------------------------------------------
+    # --- just before it is said, and once it is heard ----------------------------------------------
 
     def ready(self, items: list[dict], now: float) -> list[dict]:
         """`items` without the remarks that mustn't be said now (they leave the queue): memory off, wiped or
         switched since it was written, the heartbeat off, the day's cap reached, too old, a secret in it, or
-        a briefing waiting with it (which says what matters). Called with nothing awaited before speaking."""
+        a briefing waiting with it (which says what matters). Blocking (the guard, the write): the engine
+        runs it in a worker thread just before it delivers."""
         if not any(x.get("kind") == KIND for x in items):
             return items
         e = self.engine
         briefing_waits = any(x.get("kind") == "briefing" for x in items)
-        ok = (self.on and memory.enabled() and not briefing_waits
-              and said_today(e.state, now) < cap(e.host.settings))
+        ok = self.allowed() and memory.enabled() and not briefing_waits
         guard = None
         if ok:
             with memory.LOCK:
                 guard = memory.open_store().guard() if memory.enabled() else None
         stale = interval(e.host.settings)
+        gen = memory.generation()
 
         def keep(x: dict) -> bool:
             if x.get("kind") != KIND:
                 return True
-            return bool(ok and guard is not None and self._made.get(x["key"]) == memory.generation()
+            return bool(ok and guard is not None and self._made.get(x["key"]) == gen
                         and now - x.get("at", 0) < stale and not guard.holds(x.get("text", "")))
         out = [x for x in items if keep(x)]
         if len(out) != len(items):
@@ -279,20 +314,35 @@ class Heartbeat:
                 for x in items:
                     if not keep(x):
                         self._made.pop(x["key"], None)
-                e._save()
+            e._save()
         return out
 
-    def said(self, items: list[dict], now: float) -> None:
-        """They were said (the engine holds its lock): a remark among them counts toward today's cap."""
-        n = sum(1 for x in items if x.get("kind") == KIND)
-        if not n:
-            return
-        state = self.engine.state
+    def marked(self, state: dict, items: list[dict], now: float, briefed: bool) -> dict | None:
+        """They are being heard (engine.mark, which holds the engine's lock): a remark among them counts
+        toward today's cap. Returns what unmarked() needs, or None if nothing was counted. A remark taken
+        into a briefing isn't counted."""
+        mine = [x for x in items if x.get("kind") == KIND]
+        if not mine:
+            return None
+        if briefed:
+            for x in mine:
+                self._made.pop(x["key"], None)
+            return None
+        texts = [x.get("text", "") for x in mine]
+        was = copy.deepcopy(state.get("heartbeat") or {})
         today = briefing.day(now)
-        state["heartbeat"] = {"day": today, "said": said_today(state, now) + n}
+        state["heartbeat"] = {"day": today, "said": said_today(state, now) + len(texts)}
         if self._said_day != today:
             self._said_day, self._said = today, []
-        for x in items:
-            if x.get("kind") == KIND:
-                self._said.append(x.get("text", ""))
-                self._made.pop(x["key"], None)
+        self._said.extend(texts)
+        return {"was": was, "texts": texts}
+
+    def unmarked(self, state: dict, undo: dict | None) -> None:
+        """It wasn't heard after all (engine.undo, holding the engine's lock): it doesn't count, and it is
+        queued again with its key, so it may still be said."""
+        if not undo:
+            return
+        state["heartbeat"] = undo["was"]
+        for t in undo["texts"]:
+            if t in self._said:
+                self._said.remove(t)

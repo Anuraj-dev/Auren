@@ -18,6 +18,7 @@ from auren.proactive import heartbeat as hb_mod
 from auren.proactive import scheduler
 from auren.proactive import state as record
 from auren.proactive.events import Events
+from auren.proactive.oneoff import Call
 from auren.proactive.quiet import Quiet
 
 linux = pytest.mark.skipif(sys.platform == "darwin", reason="speaking first is Linux only")
@@ -48,21 +49,43 @@ class World:
         return Events(jobs=dict, statuses=dict, screen=lambda p: "", battery=dict, update=dict)
 
 
-class Model:
-    """The one-off call: answers `reply` (or raises `error`), and keeps what it was asked."""
+class Slot(Call):
+    """A call slot whose stop also wakes a fake call waiting on it."""
 
-    def __init__(self, reply="Your build finished an hour ago and you haven't looked.", error=None):
-        self.reply, self.error, self.asked = reply, error, []
-        self.stops = 0
-
-    def reset(self):
-        pass
+    def __init__(self, model):
+        super().__init__()
+        self.model, self.ended = model, threading.Event()
 
     def stop(self):
-        self.stops += 1
+        super().stop()
+        self.model.stops += 1
+        self.ended.set()
 
-    def ask(self, system, message, mode="auto", backup_first=False):
+
+class Model:
+    """The engine's one-off calls: the heartbeat's answers `reply` (or raises `error`). What each was asked
+    is kept (`asked`: the heartbeat's; `briefings`: the briefing's)."""
+
+    def __init__(self, reply="Your build finished an hour ago and you haven't looked.", error=None):
+        self.reply, self.error, self.asked, self.briefings = reply, error, [], []
+        self.stops = 0
+        self.closed = False
+
+    def call(self):
+        c = Slot(self)
+        c.stopped = self.closed
+        return c
+
+    def stop(self):
+        self.closed = True
+
+    def ask(self, system, message, mode="auto", backup_first=False, call=None):
+        if system != hb_mod.SYSTEM:
+            self.briefings.append(message)
+            return "Good morning.", "claude"
         self.asked.append(message)
+        if call is not None and call.stopped:
+            raise Interrupted("cancelled")
         if self.error:
             raise self.error
         return self.reply, "claude"
@@ -73,20 +96,13 @@ class Stuck(Model):
 
     def __init__(self):
         super().__init__()
-        self.started, self.stopped, self.finished = threading.Event(), threading.Event(), threading.Event()
+        self.started, self.finished = threading.Event(), threading.Event()
 
-    def reset(self):
-        self.stopped.clear()
-
-    def stop(self):
-        super().stop()
-        self.stopped.set()
-
-    def ask(self, system, message, mode="auto", backup_first=False):
+    def ask(self, system, message, mode="auto", backup_first=False, call=None):
         self.asked.append(message)
         self.started.set()
         try:
-            if self.stopped.wait(10):
+            if call.ended.wait(10):
                 raise Interrupted("cancelled")
             return self.reply, "claude"
         finally:
@@ -99,24 +115,30 @@ class Host:
                          **{f"proactive.{k}": v for k, v in s.items()}}
         self.clear = True
         self.spoken = []
+        self.outcome = "heard"              # or "requeue": the talk key or a quiet rule cut it off
         self.brain = types.SimpleNamespace(mode="auto", using_backup=False)
 
     def proactive_clear(self):
         return self.clear
 
-    async def speak_proactive(self, text, kinds, brain):
-        if not self.clear or not memory.enabled():
-            return False
+    async def speak_proactive(self, text, kinds, brain, ok=None, started=None, watch=None):
+        if not self.clear or not memory.enabled() or (ok is not None and not ok()):
+            return "refused"
+        if started:
+            await asyncio.to_thread(started)
         self.spoken.append((text, kinds))
-        return True
+        if self.outcome == "requeue":
+            self.clear = False              # the talk key was pressed: it is listening now
+        return self.outcome
 
 
 def make(host=None, clock=None, world=None, model=None):
+    """An engine with its record loaded, as after its first round."""
     world = world or World()
     e = engine_mod.Proactive(host or Host(heartbeat=True), clock=clock or Clock(at(9)), quiet=world.quiet(),
-                             events=world.events(), oneoff=Model(), failed=list,
-                             heartbeat_oneoff=model or Model())
+                             events=world.events(), oneoff=model or Model(), failed=list)
     e.world = world
+    e._ensure()
     return e
 
 
@@ -199,6 +221,56 @@ def test_at_most_daily_cap_remarks_a_day_and_no_call_once_it_is_reached():
     assert "Already said to the user today" not in model.asked[-1]    # a new day
     at_beat(e2, at(4, 30, days=1) + BEAT)
     assert "Already said to the user today" in model.asked[-1]        # so it isn't said twice
+
+
+@linux
+def test_only_a_remark_heard_counts_toward_the_cap_one_cut_off_is_said_again():
+    host = Host(heartbeat=True, daily_cap=1)
+    e = make(host)
+    e.clock.t = at(9, 30)
+    assert asyncio.run(e.heartbeat.beat(e.clock.t)) == "queued"
+    host.outcome = "requeue"                            # the talk key, or the screen locked as it spoke
+    drive(e, 10)
+    assert len(host.spoken) == 1 and e.queue.kinds() == ["heartbeat"]
+    assert record.load()[0]["heartbeat"] == {}          # undone, on disk too
+    assert hb_mod.said_today(e.state, e.clock.t) == 0
+    host.outcome, host.clear = "heard", True
+    drive(e, 10)
+    assert len(host.spoken) == 2 and not e.queue
+    assert record.load()[0]["heartbeat"] == {"day": "2026-11-30", "said": 1}
+
+
+@linux
+def test_the_count_is_written_as_it_starts_to_be_heard():
+    host = Host(heartbeat=True)
+    e = make(host)
+    e.clock.t = at(9, 30)
+    assert asyncio.run(e.heartbeat.beat(e.clock.t)) == "queued"
+    seen = []
+    speak = host.speak_proactive
+
+    def spy(text, kinds, brain, ok=None, started=None, watch=None):
+        def heard():
+            started()
+            seen.append((record.load()[0]["heartbeat"], record.load()[0]["pending"]))
+        return speak(text, kinds, brain, ok=ok, started=heard, watch=watch)
+    host.speak_proactive = spy
+    drive(e, 10)
+    assert seen == [({"day": "2026-11-30", "said": 1}, [])]       # a daemon dying mid-sentence won't repeat it
+
+
+@linux
+def test_a_remark_taken_into_a_briefing_is_not_counted():
+    host = Host(heartbeat=True, briefing=True)
+    model = Model()
+    e = make(host, model=model)
+    e.clock.t = at(9, 30)
+    assert asyncio.run(e.heartbeat.beat(e.clock.t)) == "queued"
+    with e._lock:
+        e.queue.add({"key": "briefing", "kind": "briefing", "text": "", "at": e.clock.t, "why": "morning"})
+    drive(e, 10)
+    assert [s[1] for s in host.spoken] == [["briefing"]] and not e.queue
+    assert hb_mod.said_today(e.state, e.clock.t) == 0
 
 
 @linux
@@ -383,11 +455,9 @@ def test_the_loop_stopped_mid_beat_stops_and_awaits_the_call():
     async def go():
         loop = asyncio.create_task(e.run())
         assert await asyncio.to_thread(model.started.wait, 5)
-        memory.set_enabled(False)                       # what the daemon does, then it cancels the loop
-        loop.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await loop
-        assert model.finished.is_set() and e.heartbeat._task is None
+        memory.set_enabled(False)                       # what the daemon does, then it closes the engine
+        await e.close(loop)
+        assert loop.done() and model.finished.is_set() and e.heartbeat._task is None and not e._work
     asyncio.run(go())
     assert host.spoken == []
 
