@@ -1534,3 +1534,26 @@ def memory_pin(what: str, pinned: bool = True) -> str:
         f = st.pin(hits[0], pinned)
         return f"pinned [{f.id}]" if pinned else f"unpinned [{f.id}]"
     return _memory(run)
+
+
+@tool()
+def memory_remind(text: str, when: str) -> str:
+    """Remind the user of something at a time ("remind me at five to call Sam"): Auren says it aloud then,
+    once, and keeps it as an open loop. when: the local date and time as YYYY-MM-DDTHH:MM, worked out from
+    the date and time in the snapshot ("at five" is 17:00 today, or tomorrow if that has passed; "in 20
+    minutes" is the snapshot's time plus 20). It must be in the future. text: what to remind them of, said
+    to them ("Call Sam about the lease"). The same text again moves it to the new time."""
+    def run() -> str:
+        import datetime as dt
+
+        from . import memory
+        from .proactive import interrupts_on, scheduler
+        from .settings import current
+        now = dt.datetime.now()
+        r, due = scheduler.remind(memory.open_store(), text, when, now)
+        said = f"reminder set for {scheduler.describe(due, now)} [{r.id}]"
+        if not interrupts_on(current()):
+            said += (" (spoken reminders are off: proactive.interrupts is false, so it will only come up in the "
+                     "briefing; tell the user)")
+        return said
+    return _memory(run)

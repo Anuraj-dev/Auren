@@ -26,7 +26,8 @@ from ..config import HISTORY, MEMORY_DIR
 ROOT: Path = MEMORY_DIR
 HISTORY_FILE: Path = HISTORY
 
-TOOLS = frozenset({"memory_search", "memory_secret", "memory_save", "memory_forget", "memory_pin"})
+TOOLS = frozenset({"memory_search", "memory_secret", "memory_save", "memory_forget", "memory_pin",
+                   "memory_remind"})    # memory_remind: proactive/scheduler.py
 OFF = "memory is off: the user turned it off (they can say \"turn your memory on\"). Nothing was saved or looked up."
 CHANGED = "error: memory was turned off or wiped while this ran: nothing was done. Don't retry."
 UNAVAILABLE = "Memory isn't available on this computer yet."

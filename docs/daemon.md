@@ -46,8 +46,8 @@ so the daemon and `auren ask` can save at once. The core goes in a `<memory>` bl
 each request's message, not in the system prompt: a warm Claude process keeps the prompt it started with,
 and the core changes with every save. The memory rules stay in the system prompt.
 
-The brain gets five tools: `memory_search`, `memory_secret`, `memory_save`, `memory_forget` and
-`memory_pin`. Said on its own, without going to the brain:
+The brain gets six tools: `memory_search`, `memory_secret`, `memory_save`, `memory_forget`,
+`memory_pin` and `memory_remind` (see Speaking first). Said on its own, without going to the brain:
 
 - "turn off your memory" / "turn your memory back on" (also "memory off", "switch the memory on"):
   `memory.enabled` in `config.toml` (`daemon.MEMORY_TOGGLE`). Said or typed on its own: a question
@@ -72,9 +72,60 @@ or a wipe; with memory off it is a fresh conversation, as before.
 
 Memory is Linux only for now: on macOS the setting is ignored and it stays off; the phrases and
 `auren memory on|off` say it isn't available, and a reload doesn't restart anything for it. Settings: `memory.enabled`
-(default on) and `memory.extract`, plus `proactive.briefing`, `proactive.interrupts`,
-`proactive.heartbeat`, `proactive.heartbeat_minutes` and `proactive.daily_cap`, which are read by later
-phases and do nothing yet.
+(default on) and `memory.extract`, plus the `proactive.*` settings below. `memory.extract`,
+`proactive.heartbeat`, `proactive.heartbeat_minutes` and `proactive.daily_cap` are read by later phases
+and do nothing yet.
+
+## Speaking first
+
+With memory on, Auren can speak without being asked (`src/auren/proactive/`). It is Linux only. It runs
+only while memory is on and `proactive.briefing` or `proactive.interrupts` is on. With memory off, or on
+macOS, no task starts and no file is read or written. The daemon starts the loop in `serve()`, and starts
+or stops it when memory is turned on or off and when a `proactive.*` setting changes.
+
+What it says:
+
+- **Reminders** (`proactive.interrupts`). "Remind me at five to call Sam" goes to the brain, which calls
+  `memory_remind(text, when)`. The brain works out the time from the snapshot's date and time, as
+  `YYYY-MM-DDTHH:MM`, local time. The tool refuses a time that has passed. The reminder is an open loop in
+  `loops.md` with a `due=` field. When it comes due, Auren says it once ("Reminder: call Sam."). The loop
+  stays open. One that came due while Auren was off is said once when it is back ("A reminder from 5 pm:
+  ..."). Giving it a new time makes it due again.
+- **Events** (`proactive.interrupts`), polled every 45 seconds. An agent job Auren started in herdr
+  finished, or a command job finished or failed. Auren compares its own `herdr-jobs.json` with what it
+  last saw, so a job already over when first seen says nothing. The battery is under 15% while
+  discharging: once per discharge. An Auren update is ready: once per version.
+- **The briefing** (`proactive.briefing`). It comes at the first sight of the user on a new day and when
+  they are back after more than 4 hours away. It is 15 to 20 seconds, at most about 60 words. It holds a
+  greeting, what is due today, jobs since the last briefing, and machine problems (battery, an update,
+  failed user services). One Claude Haiku call writes it, outside the conversation, or Codex when Claude
+  hits its usage limit. If neither answers, a plain one is built from the same facts. "What's up", "brief
+  me" or "give me the status", said on its own, asks for it now (`daemon.BRIEF`). Without memory or with
+  briefings off, these go to the brain as before.
+
+The away signal is the screen lock. Every 45 seconds the loop checks whether the screen is locked
+(hyprlock running, or logind's `LockedHint`). While it isn't, the user counts as there. The last time
+they were seen is kept on disk, so a suspend, a shutdown or a stopped daemon all count as time away. Omarchy
+locks the screen after a few idle minutes. Days start at 4 am. The day's first briefing also needs an
+hour away, so working past 4 am doesn't bring one.
+
+When it waits. Nothing is said while Auren is listening, thinking, working or speaking, while a request
+is open, while the talk key is held, or while a question waits for a yes or no. It then waits 3 more
+seconds. It also keeps quiet when:
+
+- do not disturb is on (mako's `do-not-disturb` mode, or the Omarchy shell's switch);
+- the window in front is fullscreen (`hyprctl activewindow -j`);
+- another app is recording from the microphone (`pactl`). Auren's own `pw-record` doesn't count, nor do
+  speaker monitors, paused streams or level meters;
+- the screen is locked.
+
+A check that fails counts as not quiet, and is logged once. "What's up" ignores these rules.
+
+How it speaks. Everything waiting is said as one utterance ("Two things. ..."), reminders first, up to
+four items. It is spoken with the normal voice and bubble, holding the answer lock like a reply, so a
+request asked meanwhile waits for it. A request is never interrupted. A press of the talk key stops it,
+as it stops a reply. It is kept in `history.jsonl` like a reply, with `source: "proactive"`. The brain is
+told what was said with the next message.
 
 ## Running it
 
@@ -144,5 +195,5 @@ and common project folders. Use `auren config` to override what it detects.
 
 ## Not yet
 
-- Telling the user when a background job (a Codex agent in herdr) finishes.
+- The heartbeat (`proactive.heartbeat`) and the daily cap (`proactive.daily_cap`).
 - A wake word; dictation mode.

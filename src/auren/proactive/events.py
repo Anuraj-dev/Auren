@@ -1,0 +1,191 @@
+"""Events worth saying: a herdr job Auren started finished or failed, the battery running low, an Auren
+update ready. Polled every POLL_EVERY seconds, cheaply: herdr is asked only when Auren has jobs, and a
+command job's screen is read only until its exit is known.
+
+- Jobs: Auren's own job records (herdr-jobs.json, read only) against what was last seen (the proactive
+  record's `jobs`). An agent job that was seen working and is now idle or done has finished; a command job
+  that was seen running and now shows its exit marker has finished (exit 0) or failed. What was already
+  over when first seen says nothing: it was likely waited for and told in the reply. An agent can be
+  given more work and finish again: each time is told.
+- Battery: under LOW percent while discharging, once per discharge (plugging in starts a new one).
+- Update: `auren update`'s status says one is available, once per version.
+
+Each event is an item for the queue: {"key", "kind", "text", "at"}. The key makes it said once.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import Callable
+
+log = logging.getLogger("auren")
+POLL_EVERY = 45.0
+LOW = 15
+EXIT = re.compile(r"AUREN_EXIT=(\d+)")
+RECENT_FOR = 24 * 3600          # events kept for the briefing this long
+
+
+def read_jobs() -> dict:
+    """herdr-jobs.json as it is (never written here: herdr.jobs() would drop closed tabs from it)."""
+    from ..hands import herdr
+    try:
+        data = json.loads(herdr.STATE.read_text())
+    except FileNotFoundError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def agent_statuses() -> dict[str, str]:
+    """pane id -> herdr's agent status (idle, working, blocked, done)."""
+    from ..hands import herdr
+    return {a["pane_id"]: a.get("agent_status", "unknown") for a in herdr.herdr("agent", "list", timeout=10)["agents"]}
+
+
+def pane_text(pane_id: str) -> str:
+    from ..hands import herdr
+    return herdr.herdr("pane", "read", pane_id, "--source", "recent-unwrapped", "--lines", "200", raw=True,
+                       timeout=10)
+
+
+def power() -> dict:
+    from ..profile.collect import power as read
+    return read() or {}
+
+
+def update_status() -> dict:
+    from .. import update
+    return update.status()
+
+
+def item(key: str, kind: str, text: str, at: float, **extra) -> dict:
+    return {"key": key, "kind": kind, "text": text, "at": at, **extra}
+
+
+class Events:
+    def __init__(self, jobs: Callable[[], dict] = read_jobs, statuses: Callable[[], dict] = agent_statuses,
+                 screen: Callable[[str], str] = pane_text, battery: Callable[[], dict] = power,
+                 update: Callable[[], dict] = update_status):
+        self.jobs, self.statuses, self.screen = jobs, statuses, screen
+        self.battery, self.update = battery, update
+        self._failing: set[str] = set()
+
+    def _soft(self, name: str, fn, default):
+        try:
+            got = fn()
+        except Exception as e:  # noqa: BLE001 - a missing herdr or battery is normal
+            if name not in self._failing:
+                self._failing.add(name)
+                log.info("proactive: %s unavailable: %s", name, e)
+            return default
+        self._failing.discard(name)
+        return got
+
+    def poll(self, state: dict, now: float) -> list[dict]:
+        """New events since the last poll (the record is brought up to date)."""
+        out = self._jobs(state, now) + self._battery(state, now) + self._update(state, now)
+        recent = [r for r in state.get("recent", []) if now - r.get("at", 0) < RECENT_FOR]
+        state["recent"] = (recent + [{**e, "said": False} for e in out])[-30:]
+        return out
+
+    # --- jobs -----------------------------------------------------------------------------------------
+
+    def _jobs(self, state: dict, now: float) -> list[dict]:
+        records = self._soft("herdr jobs", self.jobs, {})
+        seen: dict = state.setdefault("jobs", {})
+        keys = {f"{name}@{rec.get('started', 0)}": (name, rec) for name, rec in records.items() if isinstance(rec, dict)}
+        for k in [k for k in seen if k not in keys]:
+            del seen[k]                           # closed, or a new job took the name
+        if not keys:
+            return []
+        statuses = None
+        out = []
+        for key, (name, rec) in keys.items():
+            before = seen.get(key)
+            if rec.get("kind"):
+                if statuses is None:
+                    statuses = self._soft("herdr agents", self.statuses, None)
+                    if statuses is None:
+                        return out                # herdr isn't answering: try again next time
+                now_is = statuses.get(rec.get("pane_id", ""))
+                if now_is is None:
+                    seen.pop(key, None)           # the agent is gone (its tab was closed)
+                    continue
+                if before == "working" and now_is in ("idle", "done"):
+                    # Told once per piece of work: it may be given more (prompt_agent) and finish again.
+                    seen[key] = "idle"
+                    out.append(item(f"job:{key}:{now:.0f}", "job", f"{_who(name, rec)} has finished.", now, job=name))
+                else:
+                    seen[key] = "working" if now_is in ("working", "blocked") else "idle"
+            elif before not in ("finished", "failed"):
+                text = self._soft("herdr screen", lambda r=rec: self.screen(r.get("pane_id", "")), None)
+                if text is None:
+                    continue
+                m = list(EXIT.finditer(text))
+                if not m:
+                    seen[key] = "running"
+                    continue
+                code = int(m[-1].group(1))
+                seen[key] = "finished" if code == 0 else "failed"
+                if before == "running":
+                    said = (f"The {name} command has finished." if code == 0 else
+                            f"The {name} command failed, with exit code {code}.")
+                    out.append(item(f"job:{key}", "job", said, now, job=name, failed=code != 0))
+        return out
+
+    # --- battery and update ------------------------------------------------------------------------
+
+    def _battery(self, state: dict, now: float) -> list[dict]:
+        p = self._soft("battery", self.battery, {})
+        pct, status = p.get("battery_percent"), str(p.get("battery_status", ""))
+        if pct is None:
+            return []
+        if status.lower() != "discharging":
+            state["battery_warned"] = False         # charging: the next discharge can warn again
+            return []
+        if pct < LOW and not state.get("battery_warned"):
+            state["battery_warned"] = True
+            return [item("battery", "battery", f"Your battery is at {pct} percent.", now, percent=pct)]
+        return []
+
+    def _update(self, state: dict, now: float) -> list[dict]:
+        s = self._soft("update status", self.update, {})
+        if s.get("state") != "available":
+            return []
+        latest = s.get("latest") or {}
+        version = str(latest.get("tag") or latest.get("short") or latest.get("commit") or "")
+        if not version or state.get("update_said") == version:
+            return []
+        state["update_said"] = version
+        return [item(f"update:{version}", "update", "An Auren update is ready to install.", now, version=version)]
+
+    # --- what is no longer true ----------------------------------------------------------------------
+
+    def stale(self, it: dict) -> bool:
+        """An item that isn't worth saying any more: the battery is charging again, the update is gone."""
+        if it.get("kind") == "battery":
+            p = self._soft("battery", self.battery, {})
+            return str(p.get("battery_status", "")).lower() != "discharging"
+        if it.get("kind") == "update":
+            return self._soft("update status", self.update, {}).get("state") != "available"
+        return False
+
+
+def _who(name: str, rec: dict) -> str:
+    kind = str(rec.get("kind") or "").capitalize()
+    return f"The {kind} job {name}" if kind else f"The job {name}"
+
+
+def failed_services(runner=None) -> list[str]:
+    """The user's systemd services that have failed (for the briefing). Empty when it can't be told."""
+    from .quiet import run
+    runner = runner or run
+    try:
+        code, out = runner(["systemctl", "--user", "list-units", "--type=service", "--state=failed",
+                            "--no-legend", "--plain"])
+    except Exception:  # noqa: BLE001
+        return []
+    if code != 0:
+        return []
+    return [line.split()[0].removesuffix(".service") for line in out.splitlines() if line.strip()]

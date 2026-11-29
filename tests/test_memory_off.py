@@ -6,13 +6,14 @@ The expected text is a snapshot taken from the code before memory (fixtures/memo
 written by generate.py next to it), not built from today's code: a change to the old rules, a tool's place or
 its docs while memory is off fails here."""
 
+import asyncio
 import json
 import sys
 from pathlib import Path
 
 import pytest
 
-from auren import config, memory, server, settings, tools
+from auren import config, daemon, memory, proactive, server, settings, tools
 from auren.brain import prompt
 from auren.memory import store as store_module
 from auren.tools import Runtime
@@ -104,6 +105,7 @@ def test_macos_is_off_whatever_the_setting(monkeypatch):
 @pytest.mark.parametrize("name,args", [
     ("memory_search", {"words": "sister"}), ("memory_secret", {"name": "router"}),
     ("memory_save", {"text": "Likes tea"}), ("memory_forget", {"what": "tea"}), ("memory_pin", {"what": "tea"}),
+    ("memory_remind", {"text": "Call Sam", "when": "2099-01-01T10:00"}),
 ])
 def test_a_memory_tool_called_anyway_does_nothing(tmp_path, name, args):
     off()
@@ -121,7 +123,8 @@ def test_nothing_is_created_and_no_index_is_built(tmp_path, monkeypatch):
     rt.offered()
     for name in memory.TOOLS:
         rt.call("daemon", name, {"words": "x"} if name == "memory_search" else
-                {"name": "x"} if name == "memory_secret" else {"text": "x"} if name == "memory_save" else {"what": "x"})
+                {"name": "x"} if name == "memory_secret" else {"text": "x"} if name == "memory_save" else
+                {"text": "x", "when": "2099-01-01T10:00"} if name == "memory_remind" else {"what": "x"})
     assert not writes and not memory.ROOT.exists()
 
 
@@ -129,3 +132,33 @@ def test_with_memory_on_and_nothing_saved_no_folder_is_made_either():
     assert memory.enabled()
     assert "<memory>\n- Nothing saved yet.\n</memory>" in prompt.user_message("hi", "Time: 10:00")
     assert not memory.ROOT.exists()                # reading the core doesn't create the folder
+
+
+@pytest.mark.parametrize("mac", [False, True])
+def test_no_proactive_loop_runs_and_its_record_is_never_made(tmp_path, monkeypatch, mac):
+    """Off (or a Mac): the daemon starts no proactive task, whatever [proactive] says, and nothing of it
+    is read or written."""
+    saved_facts()
+    if mac:
+        monkeypatch.setattr(config, "MAC", True)
+        memory.set_enabled(True)
+    else:
+        off()
+    with settings.CONFIG_FILE.open("a") as f:
+        f.write("[proactive]\nbriefing = true\ninterrupts = true\n")
+    assert not memory.enabled() and not proactive.wanted(settings.load())
+    made = []
+    monkeypatch.setattr(daemon.Daemon, "_new_proactive", lambda self: made.append(1))
+
+    async def go():
+        d = daemon.Daemon.__new__(daemon.Daemon)
+        d.settings = settings.load()
+        d._serving = True                          # as serve() leaves it
+        d._sync_proactive()
+        return d, [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+    d, tasks = asyncio.run(go())
+    assert not made and d._proactive_task is None and d._proactive is None and tasks == []
+    from auren.proactive import state as record
+    assert record.load()[0] == record.fresh()
+    assert not record.save(record.fresh(), memory.generation())
+    assert not record.path().exists()

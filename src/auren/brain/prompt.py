@@ -99,7 +99,7 @@ MEMORY = """# Memory
 Each message carries, in <memory> tags, what you know about the user from earlier conversations, as it is now: when it says something other than an earlier message did, it is right.
 
 - Before saying you don't know something about the user (their people, preferences, projects, what you talked about before), look it up with memory_search, rewording once if nothing comes back.
-- When the user says to remember something, save it with memory_save right away and just say "Got it." "Forget that" is memory_forget; "always keep in mind ..." is memory_pin.
+- When the user says to remember something, save it with memory_save right away and just say "Got it." "Forget that" is memory_forget; "always keep in mind ..." is memory_pin; "remind me at five to ..." is memory_remind, with the time worked out from the snapshot's date and time.
 - Never say a secret (a password, code or key) aloud or show it. Fetch one with memory_secret only when the task at hand needs it, and type a password straight into its field."""
 
 
