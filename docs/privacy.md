@@ -71,7 +71,7 @@ exchange, not a fact (copied into `core.md`, say) and not a file's name (a proje
 password). A secret saved now is found as it is anywhere, inside a longer word too, whatever its length
 (`!@#`, `739` in `7390`); as words, runs of letters and digits with anything else a boundary, so
 `entry=739`, `739/740` and `sticker=purple-otter-42` hold 739 and purple-otter-42; and in its file-name
-form (`Café Door` is `caf-door`). That includes the values of secrets since forgotten or changed: each
+form (`Café Door` is `caf-door`), cut to 60 characters as a long name's file is. That includes the values of secrets since forgotten or changed: each
 value saved (one written into `secrets.md` by hand too, before any change to the files, a search or a
 wipe) is kept as salted SHA-256 hashes, of its words and of the value as it is, in `memory.tombstones`,
 next to the memory folder (mode 0600), so the conversation where you said an old password stays out of
@@ -83,15 +83,23 @@ it isn't, since a hash can't be looked for inside a word. While the secret is sa
 arguments of memory tools, their errors and what `memory_secret` returns are not written to `daemon.log`,
 `auren chat` doesn't show a secret's arguments, and `history.jsonl` records only the tools' names.
 
+**Limitation:** a memory tool call is matched to its request by the conversation it comes from, not by
+the request itself. A call the model sent before a wipe or a switch, delayed so long that it reaches Auren
+only after the next request has begun, goes by that request's memory state: a fact it saves can come back
+after the wipe. Auren's MCP server doesn't carry the generation its brain was started with yet.
+
 **Limitation:** what you say and what Auren replies is written as it is, as before memory, to
 `daemon.log` and `history.jsonl`. If you dictate a password ("remember my door code is 739"), it is in
 those two files, even though memory keeps it out of search and the prompt.
 
 - **Off:** say "turn off your memory" (or `auren memory off`, or `memory.enabled = false`). Nothing is read
   or written in the memory folder or next to it, and the prompt and tools are what they were without
-  memory; with no memory saved yet, turning it off writes `config.toml` alone. A `config.toml` that can't
-  be read, isn't valid TOML, or has a `memory.enabled` that isn't `true` or `false` is memory off too,
-  until it's fixed (logged once). The files
+  memory; with no memory saved yet (no fact, `memory.lock` alone doesn't count), turning it off writes `config.toml`
+  alone. A `config.toml` that can't
+  be read, isn't valid TOML, has a `memory` that isn't a table, or a `memory.enabled` that isn't `true` or
+  `false` (`1` and `"true"` included) is memory off too, until it's fixed (logged once). `auren memory
+  on|off` during an answer writes `config.toml` at once, as `auren config set` does, and the last write
+  wins; Claude restarts after that answer. The files
   stay; "turn your memory back on" uses them again. Either way Claude restarts with a fresh conversation,
   after the answer in progress and before anything asked after it. The switch holds for every Auren
   process: an `auren chat` already open, or the daemon after `memory.enabled` was changed by hand, starts
@@ -101,8 +109,9 @@ those two files, even though memory keeps it out of search and the prompt.
   next thing you say deletes the `~/.local/state/auren/memory/` folder (the index too); anything else
   cancels it. It keeps `memory.tombstones` (so old secrets stay out of search) and does not delete
   `history.jsonl`. A wipe you confirm while memory is off may write `memory.lock`, `memory.gen` and
-  `memory.tombstones` (the hashes of secrets written into `secrets.md` by hand) next to the folder. You can also delete the folder
-  yourself, or edit or delete any of its files; the index follows the files.
+  `memory.tombstones` (the hashes of secrets written into `secrets.md` by hand) next to the folder. The index is kept with SQLite's
+  secure delete, so what is taken out of it (an exchange found to hold a secret later) is overwritten on
+  disk, not only unlisted. You can also delete the folder yourself, or edit or delete any of its files; the index follows the files.
 
 History and daemon/job logs have **no automatic expiry or rotation**. The panel reads recent history
 to show the last exchange and daily counts. `auren-ctl forget` resets model conversation and pending

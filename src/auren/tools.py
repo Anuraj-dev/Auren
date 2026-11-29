@@ -1490,6 +1490,13 @@ def _memory(run: Callable[[], str]) -> str:
             return "error: memory is busy just now: try again in a moment"
 
 
+def _handles(hits: list) -> list[tuple]:
+    """The first ten facts that matched, each with what a retry names it by: its id, or its handle when
+    another of them has the same id (a line copied by hand)."""
+    ids = [f.id for f in hits]
+    return [(f, f.handle if ids.count(f.id) > 1 else f.id) for f in hits[:10]]
+
+
 def _shown(f, guard) -> str:
     """A fact as a listing shows it: one that holds a secret's value isn't shown."""
     return "(it holds a secret: not shown)" if guard.holds(f.text) else f.text
@@ -1507,8 +1514,8 @@ def memory_search(words: str) -> str:
             return "nothing found"
         facts = [h for h in hits if h.kind == "fact"]
         store = memory.open_store()
-        found = {f.id: f for f in store.facts()}
-        store.touch([found[h.id] for h in facts if h.id in found])
+        found = {(f.file, f.id): f for f in store.facts()}       # an id copied by hand is in two files
+        store.touch([found[h.file, h.id] for h in facts if (h.file, h.id) in found])
         lines = [f"[{h.id}] ({h.file.removesuffix('.md')}) {h.text}" for h in facts]
         lines += [f"[past conversation, {h.at}] {h.text}" for h in hits if h.kind == "exchange"]
         return "\n".join(lines)
@@ -1563,7 +1570,7 @@ def memory_forget(what: str) -> str:
             return "nothing saved matches that"
         if len(hits) > 1:
             return "several match, call again with one id:\n" + "\n".join(
-                f"[{f.id}] secret {f.name!r}" if f.secret else f"[{f.id}] {_shown(f, guard)}" for f in hits[:10])
+                f"[{h}] secret {f.name!r}" if f.secret else f"[{h}] {_shown(f, guard)}" for f, h in _handles(hits))
         st.remove(hits[0])
         return f"forgot the secret {hits[0].name!r}" if hits[0].secret else f"forgot: {_shown(hits[0], guard)}"
     return _memory(run)
@@ -1580,7 +1587,7 @@ def memory_pin(what: str, pinned: bool = True) -> str:
         hits = st.find(what)
         if len(hits) > 1:
             return "several match, call again with one id:\n" + "\n".join(
-                f"[{f.id}] {_shown(f, guard)}" for f in hits[:10])
+                f"[{h}] {_shown(f, guard)}" for f, h in _handles(hits))
         if not hits:
             if not pinned:
                 return "nothing saved matches that"

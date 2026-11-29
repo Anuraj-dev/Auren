@@ -31,7 +31,7 @@ from .store import SECRETS, Fact, Store, named, reading, writing
 
 log = logging.getLogger(__name__)
 
-VERSION = "2"
+VERSION = "3"                                   # 3: secure delete
 NAME = "index.sqlite"
 BUSY = 10_000           # ms a search waits for another that is writing the index
 
@@ -175,14 +175,19 @@ class Index:
             if new:
                 self.path.chmod(0o600)
             db.execute(f"PRAGMA busy_timeout = {BUSY}")
+            db.execute("PRAGMA secure_delete = ON")      # what is deleted (a secret found later) is overwritten
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
             db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5("
                        "body, kind UNINDEXED, ref UNINDEXED, at UNINDEXED, shown UNINDEXED, tokenize='porter unicode61')")
             if self._meta(db, "version") != VERSION:
+                # FTS5 takes deleted rows out of its index at once too, not at a later merge. An index from
+                # before that (or before secure_delete) is emptied and rebuilt: VACUUM drops the old pages.
+                db.execute("INSERT INTO docs (docs, rank) VALUES ('secure-delete', 1)")
                 db.execute("DELETE FROM docs")
                 db.execute("DELETE FROM meta")
                 self._set(db, "version", VERSION)
                 db.commit()
+                db.execute("VACUUM")
         except BaseException:
             db.close()
             raise
