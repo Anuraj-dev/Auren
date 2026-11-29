@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import signal
 import time
 from collections.abc import Callable
@@ -42,6 +43,7 @@ USER_VOCAB = CONFIG_DIR / "vocab.txt"     # the user's own words (names, project
 RATE, CHUNK = 16000, 1600                  # 50 ms of 16-bit mono
 MIN_SEND, MAX_SEND = 1600, 32000           # AssemblyAI wants 50-1000 ms per message
 URL = "wss://streaming.assemblyai.com/v3/ws"
+OWN_STREAM = "auren.ears"                 # the PipeWire property on Auren's own mic stream: the daemon's pid
 TAIL = 2.5                                 # seconds after the last new word in which a loud mic still counts as talking
 SPEECH_ABOVE = 0.2                         # loudness over the quietest moment so far that counts as speech (8 dB)
 
@@ -130,8 +132,11 @@ class Listening:
                 from .mac.audio import Mic
                 self.mic = Mic(RATE)
             else:
+                # The stream is marked as this daemon's own (OWN_STREAM), so the quiet rules (proactive/quiet.py)
+                # can tell it from another app recording.
                 self.mic = await asyncio.create_subprocess_exec(
-                    "pw-record", *self.source, "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16", "-",
+                    "pw-record", *self.source, "-P", json.dumps({OWN_STREAM: str(os.getpid())}), "--raw", "--rate",
+                    str(RATE), "--channels", "1", "--format", "s16", "-",
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             self._tasks.append(asyncio.create_task(self._read_mic()))
         self._tasks.append(asyncio.create_task(self._stream(f"{URL}?{urlencode(connection_params(self.vocab, self.on_end is not None))}", key)))
