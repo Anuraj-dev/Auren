@@ -1536,6 +1536,11 @@ def memory_pin(what: str, pinned: bool = True) -> str:
     return _memory(run)
 
 
+def _now() -> float:
+    """The clock memory_remind reads (tests give their own)."""
+    return time.time()
+
+
 @tool()
 def memory_remind(text: str, when: str) -> str:
     """Remind the user of something at a time ("remind me at five to call Sam"): Auren says it aloud then,
@@ -1549,7 +1554,7 @@ def memory_remind(text: str, when: str) -> str:
         from . import memory
         from .proactive import interrupts_on, scheduler
         from .settings import current
-        now = dt.datetime.now()
+        now = dt.datetime.fromtimestamp(_now()).astimezone()
         r, due = scheduler.remind(memory.open_store(), text, when, now)
         said = f"reminder set for {scheduler.describe(due, now)} [{r.id}]"
         if not interrupts_on(current()):

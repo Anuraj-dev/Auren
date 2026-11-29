@@ -4,11 +4,15 @@ command job's screen is read only until its exit is known.
 
 - Jobs: Auren's own job records (herdr-jobs.json, read only) against what was last seen (the proactive
   record's `jobs`). An agent job that was seen working and is now idle or done has finished; a command job
-  that was seen running and now shows its exit marker has finished (exit 0) or failed. What was already
-  over when first seen says nothing: it was likely waited for and told in the reply. An agent can be
-  given more work and finish again: each time is told.
+  that was seen running and now shows its exit marker has finished (exit 0) or failed. One already over
+  when first seen is told only if it started after the previous poll (or, with none, after the loop
+  started): it ran between two polls. One that started earlier was likely waited for and told in the
+  reply. An agent can be given more work and finish again: each time is told. A herdr-jobs.json that
+  can't be read or parsed (it is being rewritten) keeps the previous observation: nothing is forgotten.
 - Battery: under LOW percent while discharging, once per discharge (plugging in starts a new one).
-- Update: `auren update`'s status says one is available, once per version.
+- Update: `auren update`'s status says one is available. It is found again on every poll until it has
+  been said (the engine sets `update_said` when it is delivered), so a held alert is never lost; a status
+  check that fails doesn't make it stale.
 
 Each event is an item for the queue: {"key", "kind", "text", "at"}. The key makes it said once.
 """
@@ -31,10 +35,13 @@ def read_jobs() -> dict:
     """herdr-jobs.json as it is (never written here: herdr.jobs() would drop closed tabs from it)."""
     from ..hands import herdr
     try:
-        data = json.loads(herdr.STATE.read_text())
+        text = herdr.STATE.read_text()
     except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    data = json.loads(text)                     # ValueError while it is being rewritten: read again next time
+    if not isinstance(data, dict):
+        raise ValueError("herdr-jobs.json isn't a table of jobs")
+    return data
 
 
 def agent_statuses() -> dict[str, str]:
@@ -66,9 +73,10 @@ def item(key: str, kind: str, text: str, at: float, **extra) -> dict:
 class Events:
     def __init__(self, jobs: Callable[[], dict] = read_jobs, statuses: Callable[[], dict] = agent_statuses,
                  screen: Callable[[str], str] = pane_text, battery: Callable[[], dict] = power,
-                 update: Callable[[], dict] = update_status):
+                 update: Callable[[], dict] = update_status, since: float = 0.0):
         self.jobs, self.statuses, self.screen = jobs, statuses, screen
         self.battery, self.update = battery, update
+        self.since = since                      # when the loop started: a job started after it is news
         self._failing: set[str] = set()
 
     def _soft(self, name: str, fn, default):
@@ -86,14 +94,19 @@ class Events:
         """New events since the last poll (the record is brought up to date)."""
         out = self._jobs(state, now) + self._battery(state, now) + self._update(state, now)
         recent = [r for r in state.get("recent", []) if now - r.get("at", 0) < RECENT_FOR]
-        state["recent"] = (recent + [{**e, "said": False} for e in out])[-30:]
+        known = {r.get("key") for r in recent}
+        state["recent"] = (recent + [{**e, "said": False} for e in out if e["key"] not in known])[-30:]
         return out
 
     # --- jobs -----------------------------------------------------------------------------------------
 
     def _jobs(self, state: dict, now: float) -> list[dict]:
-        records = self._soft("herdr jobs", self.jobs, {})
+        records = self._soft("herdr jobs", self.jobs, None)
+        if not isinstance(records, dict):
+            return []                             # unreadable now: keep what was seen
         seen: dict = state.setdefault("jobs", {})
+        since = state.get("jobs_polled") or self.since
+        state["jobs_polled"] = now
         keys = {f"{name}@{rec.get('started', 0)}": (name, rec) for name, rec in records.items() if isinstance(rec, dict)}
         for k in [k for k in seen if k not in keys]:
             del seen[k]                           # closed, or a new job took the name
@@ -103,6 +116,7 @@ class Events:
         out = []
         for key, (name, rec) in keys.items():
             before = seen.get(key)
+            new = before is None and _started(rec) > since      # began and ended between two polls
             if rec.get("kind"):
                 if statuses is None:
                     statuses = self._soft("herdr agents", self.statuses, None)
@@ -112,7 +126,7 @@ class Events:
                 if now_is is None:
                     seen.pop(key, None)           # the agent is gone (its tab was closed)
                     continue
-                if before == "working" and now_is in ("idle", "done"):
+                if (before == "working" or new) and now_is in ("idle", "done"):
                     # Told once per piece of work: it may be given more (prompt_agent) and finish again.
                     seen[key] = "idle"
                     out.append(item(f"job:{key}:{now:.0f}", "job", f"{_who(name, rec)} has finished.", now, job=name))
@@ -128,7 +142,7 @@ class Events:
                     continue
                 code = int(m[-1].group(1))
                 seen[key] = "finished" if code == 0 else "failed"
-                if before == "running":
+                if before == "running" or new:
                     said = (f"The {name} command has finished." if code == 0 else
                             f"The {name} command failed, with exit code {code}.")
                     out.append(item(f"job:{key}", "job", said, now, job=name, failed=code != 0))
@@ -157,7 +171,6 @@ class Events:
         version = str(latest.get("tag") or latest.get("short") or latest.get("commit") or "")
         if not version or state.get("update_said") == version:
             return []
-        state["update_said"] = version
         return [item(f"update:{version}", "update", "An Auren update is ready to install.", now, version=version)]
 
     # --- what is no longer true ----------------------------------------------------------------------
@@ -165,11 +178,20 @@ class Events:
     def stale(self, it: dict) -> bool:
         """An item that isn't worth saying any more: the battery is charging again, the update is gone."""
         if it.get("kind") == "battery":
-            p = self._soft("battery", self.battery, {})
-            return str(p.get("battery_status", "")).lower() != "discharging"
+            p = self._soft("battery", self.battery, None)
+            status = str(p.get("battery_status", "")).lower() if isinstance(p, dict) else ""
+            return status not in ("", "discharging")    # a failed read isn't news that it is charging
         if it.get("kind") == "update":
-            return self._soft("update status", self.update, {}).get("state") != "available"
+            s = self._soft("update status", self.update, None)
+            return isinstance(s, dict) and s.get("state") in ("current", "done")
         return False
+
+
+def _started(rec: dict) -> float:
+    try:
+        return float(rec.get("started") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _who(name: str, rec: dict) -> str:

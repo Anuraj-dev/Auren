@@ -102,7 +102,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `~/.config/auren/vocab.txt` | user | Extra words for speech recognition, one per line, most important first (`auren vocab`, the panel's Vocabulary page) |
 | `~/.local/state/auren/mascot.json` | mascot | Its place and size |
 | `~/.local/state/auren/history.jsonl` | daemon | Every exchange (read by the bar plugin). Something said unprompted has `source: "proactive"`, an empty `transcript` and `proactive`, the list of what it was. A briefing asked for ("what's up") keeps its own `source` and has `proactive: ["briefing"]` |
-| `~/.local/state/auren/memory/.proactive.json` | daemon | Only with memory on (Linux). What makes each unprompted thing said once: reminders fired (id and due time), job states last seen, the battery warning and update already told, the last briefing, when the user was last seen, and what is waiting to be said. Mode 0600, written whole. A wipe removes it; deleting it is safe |
+| `~/.local/state/auren/memory/.proactive.json` | daemon | Only with memory on (Linux). What makes each unprompted thing said once: reminders fired (id and due time), job states last seen and when herdr was last polled, the battery warning and update already told, the last briefing, when the user was last seen, and what is waiting to be said. Mode 0600, written whole. A wipe removes it; deleting it is safe |
 | `~/.local/state/auren/daemon.log` | daemon | Log |
 | `~/.local/state/auren/phone/` | daemon, `auren phone` | Paired phones (token hashes), the open pairing, the phone's inbox ([phone.md](phone.md#files)) |
 | `~/.local/state/auren/herdr-jobs.json` | tools | herdr tabs Auren created |
