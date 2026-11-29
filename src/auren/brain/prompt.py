@@ -1,5 +1,5 @@
 """The brain's instructions: Auren's rules (those of missing integrations left out), the laptop facts
-(system profile), the user's own instructions (~/.config/auren/instructions.md) and routines."""
+(system profile), what it remembers about the user (when memory is on), the user's own instructions (~/.config/auren/instructions.md) and routines."""
 
 from ..config import CONFIG_DIR, MAC, ROUTINES_DIR
 
@@ -94,8 +94,38 @@ def routines() -> str:
     return "# Routines (the user's saved workflows)\n\n" + "\n\n".join(f.read_text().strip() for f in files)
 
 
-def system_prompt(static_context: str, active: set[str] | None = None) -> str:
-    return "\n\n".join(x for x in (rules(active), static_context, user_instructions(), routines()) if x)
+MEMORY = """# Memory
+
+Each message carries, in <memory> tags, what you know about the user from earlier conversations, as it is now: when it says something other than an earlier message did, it is right.
+
+- Before saying you don't know something about the user (their people, preferences, projects, what you talked about before), look it up with memory_search, rewording once if nothing comes back.
+- When the user says to remember something, save it with memory_save right away and just say "Got it." "Forget that" is memory_forget; "always keep in mind ..." is memory_pin; "remind me at five to ..." is memory_remind, with the time worked out from the snapshot's date and time.
+- Never say a secret (a password, code or key) aloud or show it. Fetch one with memory_secret only when the task at hand needs it, and type a password straight into its field."""
+
+
+def memory(state: tuple[bool, int] | None = None) -> str:
+    """The memory rules, or nothing at all when memory is off (state: the request's, memory.state()). The
+    core itself goes with each message (memory_block): a warm Claude keeps its system prompt, and the core
+    changes between messages."""
+    from .. import memory as mem
+    return MEMORY if (mem.enabled() if state is None else state[0]) else ""
+
+
+def memory_block(state: tuple[bool, int] | None = None) -> str:
+    """The core, as it is now, for the next message; nothing at all when memory is off. state: what the
+    request began with (memory.state()): off, or switched or wiped since, gives nothing too."""
+    from .. import memory as mem
+    if not (mem.enabled() if state is None else state[0]):
+        return ""
+    from ..memory import core
+    text = core.render(mem.open_store(), gen=None if state is None else state[1])
+    return "" if text is None else f"\n\n<memory>\n{text or '- Nothing saved yet.'}\n</memory>"
+
+
+def system_prompt(static_context: str, active: set[str] | None = None,
+                  memory_state: tuple[bool, int] | None = None) -> str:
+    return "\n\n".join(x for x in (rules(active), static_context, memory(memory_state), user_instructions(),
+                                    routines()) if x)
 
 
 APPROVALS = {
@@ -125,12 +155,13 @@ BLINDFOLD = """Blindfold mode: nothing you say is spoken or shown, and nobody ne
 
 
 def user_message(transcript: str, live_context: str, pending: str = "", level: str = "ask",
-                 blindfold: bool = False) -> str:
+                 memory: tuple[bool, int] | None = None, blindfold: bool = False) -> str:
     """pending: the confirmations still waiting for the user's answer (tools.Runtime.summary).
     level: the approval level; only the ones that change what you should do are mentioned.
+    memory: the memory state the request began with (memory.state()); None reads it now.
     blindfold: Blindfold mode is on (its rules override the spoken reply and asking a question)."""
     waiting = (f"\n\n<awaiting_confirmation>\nYou asked the user about these; if this message is their yes, "
                f"call confirm_action with the tokens:\n{pending}\n</awaiting_confirmation>") if pending else ""
     approvals = f"\n\n<approvals>\n{APPROVALS[level]}\n</approvals>" if level in APPROVALS else ""
     blind = f"\n\n<blindfold>\n{BLINDFOLD}\n</blindfold>" if blindfold else ""
-    return f"<snapshot>\n{live_context}\n</snapshot>{waiting}{approvals}{blind}\n\nTranscript: {transcript}"
+    return f"<snapshot>\n{live_context}\n</snapshot>{memory_block(memory)}{waiting}{approvals}{blind}\n\nTranscript: {transcript}"

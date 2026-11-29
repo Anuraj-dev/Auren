@@ -62,6 +62,7 @@ class Tool:
     fn: Callable
     repeatable: bool        # safe to run again if a backup brain starts the request over
     lock: Any = None        # BROWSER or SCREEN: held while it runs
+    sensitive: bool = False  # its result is never logged, not even an error's
 
 
 TOOLS: dict[str, Tool] = {}
@@ -72,9 +73,9 @@ BROWSER = threading.RLock()
 SCREEN = threading.RLock()
 
 
-def tool(repeatable: bool = False, lock: Any = None):
+def tool(repeatable: bool = False, lock: Any = None, sensitive: bool = False):
     def register(fn: Callable) -> Callable:
-        TOOLS[fn.__name__] = Tool(fn, repeatable, lock)
+        TOOLS[fn.__name__] = Tool(fn, repeatable, lock, sensitive)
         return fn
     return register
 
@@ -92,6 +93,10 @@ class Session:
     typed: Typed | None = None      # the message the brain last typed (Auto), which a Send click sends
     keyed: dict[str, Keyed] = field(default_factory=dict)     # by window: what the brain typed there and hasn't sent
     waiting: dict[str, int] = field(default_factory=dict)     # by window: the turn the user was asked about it in
+    # memory.state() the brain answering this turn was started with, taken once when the turn began: its
+    # prompt, its core and its memory tools all go by it. None: never given (a runtime without a daemon or
+    # a chat, tests): each call takes the generation as it comes in.
+    memory: tuple[bool, int] | None = None
 
 
 @dataclass
@@ -137,6 +142,7 @@ class _Call:
     session: str
     lock: Any = None                        # the tool's lock, which its confirmation will hold too
     asked: bool = False                     # the tool asked for confirmation instead of acting
+    memory: tuple[bool, int] = (True, 0)    # its turn's memory state (Session.memory): off, or another generation, does nothing
 
 
 _call: contextvars.ContextVar[_Call] = contextvars.ContextVar("auren_tool_call")
@@ -158,20 +164,38 @@ class Runtime:
         with self._lock:
             return self._sessions.setdefault(sid, Session())
 
-    def new_turn(self, sid: str, same_task: bool = False, said: str = "") -> int:
+    def new_turn(self, sid: str, same_task: bool = False, said: str = "",
+                 memory: tuple[bool, int] | None | object = ...) -> int:
         """A new user message in this session. It ends the previous task, so a yes that covered it
         (level "task") stops covering anything; same_task: this continues that task (an answer to its
         question, or the brain going on after one), so what it covered and what already ran still count.
-        said: what the user said, which the judge reads (empty for text the user didn't say)."""
+        said: what the user said, which the judge reads (empty for text the user didn't say).
+        memory: the memory state its brain was started with (memory.state(), set_memory); left out, it
+        stays what it was. Nothing is read here: it is taken by the caller, off the event loop."""
         s = self._session(sid)
         s.turn, s.cancelled = s.turn + 1, False
-        if said.strip():
-            self._heard(s, "user", said)
-            s.spoke = s.turn
+        if memory is not ...:
+            s.memory = memory           # type: ignore[assignment]
+        self.heard(sid, said)
         if not same_task:
             s.acted = False
             self.confirmations.revoke(sid)
         return s.turn
+
+    def heard(self, sid: str, said: str) -> None:
+        """What the user said in this turn, for the judge (again after a fresh conversation began in it)."""
+        s = self._session(sid)
+        if said.strip():
+            self._heard(s, "user", said)
+            s.spoke = s.turn
+
+    def set_memory(self, sid: str, state: tuple[bool, int] | None) -> None:
+        """The memory state this session's brain goes by from now (memory.state(), taken once)."""
+        self._session(sid).memory = state
+
+    def memory_of(self, sid: str) -> tuple[bool, int] | None:
+        """The memory state this session's brain goes by (None: not given, read when needed)."""
+        return self._session(sid).memory
 
     def replied(self, sid: str, text: str) -> None:
         """What Auren said back. The judge reads it only to know what a following "yes" answers."""
@@ -303,7 +327,7 @@ class Runtime:
             return [f"error: {name} isn't allowed in Blindfold mode: it would leave the user's window, show something "
                     "or use the clipboard. Don't ask the user: finish in the focused window with look_at_screen, click_at, "
                     "scroll_at, type_text and press_keys, or reply failed."]
-        c = _Call(self, sid, t.lock)
+        c = _Call(self, sid, t.lock, memory=s.memory if s.memory is not None else _memory_now(name))
         token = _call.set(c)
         try:
             with t.lock or contextlib.nullcontext():
@@ -311,22 +335,31 @@ class Runtime:
         except TypeError as e:
             out = f"error: wrong arguments for {name}: {e}"
         except Exception as e:  # noqa: BLE001 - report, never crash the runtime
-            log.exception("tool %s failed", name)
-            out = f"error: unexpected {type(e).__name__}: {e}"
+            if t.sensitive:                 # the traceback and the message can hold the result, a path, a value
+                log.error("tool %s failed: %s", name, type(e).__name__)
+                out = f"error: unexpected {type(e).__name__}"
+            else:
+                log.exception("tool %s failed", name)
+                out = f"error: unexpected {type(e).__name__}: {e}"
         finally:
             _call.reset(token)
         first = out[0] if isinstance(out, list) and out else out
         if isinstance(first, str) and first.startswith("error:"):     # the brain only says "it failed": keep why
-            log.warning("tool %s %s: %s", name, _loggable(args), first.splitlines()[0][:300])
+            why = "(not logged: it can hold a secret)" if t.sensitive else first.splitlines()[0][:300]
+            log.warning("tool %s %s: %s", name, _loggable(args, name), why)
         if not t.repeatable and not c.asked:
             s.acted = True
         return out if isinstance(out, list) else [out]
 
     # --- socket ------------------------------------------------------------------------------
 
-    def offered(self) -> list[str]:
-        """The tools the brain is offered: all but those of integrations that are off or missing."""
-        hidden = hidden_tools()
+    def offered(self, sid: str | None = None) -> list[str]:
+        """The tools the brain is offered: all but those of integrations that are off or missing, and the
+        memory tools while memory is off (for the session's brain: as it was started, Session.memory)."""
+        with self._lock:
+            s = self._sessions.get(sid) if sid else None
+        state = s.memory if s is not None else None
+        hidden = hidden_tools() | (_memory_off() if state is None else frozenset() if state[0] else memory_tools())
         return [n for n in TOOLS if n not in hidden]
 
     def start(self) -> None:
@@ -338,7 +371,9 @@ class Runtime:
                 try:
                     req = json.loads(self.rfile.readline())
                     if req.get("list"):
-                        self.wfile.write(json.dumps({"tools": runtime.offered()}).encode() + b"\n")
+                        sid = req.get("session")
+                        self.wfile.write(json.dumps({"tools": runtime.offered(str(sid) if sid else None)}).encode()
+                                         + b"\n")
                         return
                     out = runtime.call(str(req.get("session") or "daemon"), str(req["tool"]), dict(req.get("args") or {}))
                 except (ValueError, KeyError, TypeError) as e:
@@ -367,6 +402,25 @@ class Runtime:
             self.socket.unlink()
 
 
+def memory_tools() -> frozenset[str]:
+    from . import memory
+    return memory.TOOLS
+
+
+def _memory_off() -> frozenset[str]:
+    from . import memory
+    return frozenset() if memory.enabled() else memory.TOOLS
+
+
+def _memory_now(name: str) -> tuple[bool, int]:
+    """A memory tool's call in a session no turn gave a state to: the generation as the call comes in
+    (None if memory.gen can't be read, which no generation matches). Other tools read nothing."""
+    from . import memory
+    if name not in memory.TOOLS:
+        return True, 0
+    return True, memory.generation()        # type: ignore[return-value]
+
+
 def signature(name: str) -> inspect.Signature:
     """A tool's signature with its annotations resolved (for the MCP adapter's schemas)."""
     return inspect.signature(TOOLS[name].fn, eval_str=True)
@@ -386,9 +440,11 @@ def _run(fn, *args, **kwargs) -> str:
     return out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
 
 
-def _loggable(args: dict) -> str:
-    """A failed call's arguments for the log, without what was typed or sent (it can be a password): its length only."""
-    shown = {k: f"<{len(v)} characters>" if k == "text" and isinstance(v, str) else v for k, v in args.items()}
+def _loggable(args: dict, name: str = "") -> str:
+    """A failed call's arguments for the log, without what was typed or sent (it can be a password): its length only.
+    A memory tool's are all left out the same way: they are what the user asked to keep."""
+    hide = name.startswith("memory_")
+    shown = {k: f"<{len(v)} characters>" if (k == "text" or hide) and isinstance(v, str) else v for k, v in args.items()}
     return json.dumps(shown, ensure_ascii=False)[:200]
 
 
@@ -1492,3 +1548,170 @@ def confirm_action(token: str) -> str:
     if len(outcomes) < len(tokens) or not all(o.ok for o in outcomes):
         lines.append("The ones after a failure were not run: look again and ask the user again.")
     return "\n".join(lines)
+
+
+# --- memory (memory/, decision 0004): offered only while memory is on --------------------------------
+
+def _memory(run: Callable[[], str]) -> str:
+    """Run a memory tool holding memory.LOCK and the files' lock alone, which turning memory off and wiping it
+    hold too (in any process): a call that was waiting for them when memory went off, or was wiped, or that
+    began in a turn from before, does nothing. Memory off: nothing is opened or made."""
+    import sqlite3
+
+    from . import memory
+    from .memory.store import writing
+    if not memory.enabled():
+        return memory.OFF
+    with memory.LOCK, writing(memory.ROOT):
+        if not memory.enabled():
+            return memory.OFF
+        c = _call.get(None)
+        if c is not None:
+            if not c.memory[0]:             # its brain was started with memory off: it has no memory tools
+                return memory.OFF
+            live = memory.generation()
+            if live is None or c.memory[1] is None or c.memory[1] != live:
+                return memory.CHANGED
+        try:
+            return run()
+        except ValueError as e:
+            return f"error: {e}"
+        except sqlite3.OperationalError as e:       # the index is busy (another search, `auren ask`)
+            log.warning("memory search failed: %s", e)
+            return "error: memory is busy just now: try again in a moment"
+
+
+def _handles(hits: list) -> list[tuple]:
+    """The first ten facts that matched, each with what a retry names it by: its id, or its handle when
+    another of them has the same id (a line copied by hand)."""
+    ids = [f.id for f in hits]
+    return [(f, f.handle if ids.count(f.id) > 1 else f.id) for f in hits[:10]]
+
+
+def _shown(f, guard) -> str:
+    """A fact as a listing shows it: one that holds a secret's value isn't shown."""
+    return "(it holds a secret: not shown)" if guard.holds(f.text) else f.text
+
+
+@tool(repeatable=True)
+def memory_search(words: str) -> str:
+    """Search what you remember about the user: saved facts (preferences, people, projects, open loops)
+    and past conversations, best matches first. Use a few keywords ("sister name", "banking browser");
+    if nothing comes back, try other words. It never returns secrets: use memory_secret for those."""
+    def run() -> str:
+        from . import memory
+        hits = memory.open_index().search(words)
+        if not hits:
+            return "nothing found"
+        facts = [h for h in hits if h.kind == "fact"]
+        store = memory.open_store()
+        found = {(f.file, f.id): f for f in store.facts()}       # an id copied by hand is in two files
+        store.touch([found[h.file, h.id] for h in facts if (h.file, h.id) in found])
+        lines = [f"[{h.id}] ({h.file.removesuffix('.md')}) {h.text}" for h in facts]
+        lines += [f"[past conversation, {h.at}] {h.text}" for h in hits if h.kind == "exchange"]
+        return "\n".join(lines)
+    return _memory(run)
+
+
+@tool(repeatable=True, sensitive=True)
+def memory_secret(name: str) -> str:
+    """One saved secret (a password, PIN or key) by its name ("router", "wifi"). Only call it when the task
+    at hand needs it, never say it aloud, and type a password straight into its field."""
+    def run() -> str:
+        from . import memory
+        st = memory.open_store()
+        found = st.secret(name)
+        if found is None:
+            names = st.secret_names()
+            return f"no secret called {name!r}" + (f"; saved ones: {', '.join(names)}" if names else "; none are saved")
+        return found.value
+    return _memory(run)
+
+
+@tool(sensitive=True)
+def memory_save(text: str, where: str = "core", name: str = "") -> str:
+    """Remember something about the user, when they ask you to ("remember that ..."). where: "core" (who
+    they are, how they like things done, their current focus: always in your mind), "prefs" (other
+    preferences), "loops" (things to follow up on), "people" or "projects" (name: the person or project),
+    or "secrets" (a password or key: name is what it's for, text the secret itself). Write text as a short
+    fact in the third person ("Prefers Zen for work")."""
+    def run() -> str:
+        from . import memory
+        from .memory.store import named
+        st = memory.open_store()
+        f = st.save(text, where, name)
+        if f.secret:
+            return "saved the secret" if st.guard().holds(f.name) else f"saved a secret called {f.name!r}"
+        if st.guard().holds(named(f.file)):     # a name made of a secret's value isn't said back
+            return "saved"
+        return f"saved [{f.id}] in {f.file.removesuffix('.md')}"
+    return _memory(run)
+
+
+@tool(sensitive=True)
+def memory_forget(what: str) -> str:
+    """Forget a saved fact or secret, when the user asks: an id from memory_search ("3f9a2c"), or words
+    that are in it (a secret: its name). If several match, it lists them: call again with the id."""
+    def run() -> str:
+        from . import memory
+        st = memory.open_store()
+        guard = st.guard()
+        hits = st.find(what, secrets=True)
+        if not hits:
+            return "nothing saved matches that"
+        if len(hits) > 1:
+            return "several match, call again with one id:\n" + "\n".join(
+                f"[{h}] secret {f.name!r}" if f.secret else f"[{h}] {_shown(f, guard)}" for f, h in _handles(hits))
+        st.remove(hits[0])
+        return f"forgot the secret {hits[0].name!r}" if hits[0].secret else f"forgot: {_shown(hits[0], guard)}"
+    return _memory(run)
+
+
+@tool(sensitive=True)
+def memory_pin(what: str, pinned: bool = True) -> str:
+    """Keep a fact always in mind ("always remember ..."): an id from memory_search, or the fact itself,
+    which is saved if it isn't yet. pinned=False unpins it (it stays saved)."""
+    def run() -> str:
+        from . import memory
+        st = memory.open_store()
+        guard = st.guard()
+        hits = st.find(what)
+        if len(hits) > 1:
+            return "several match, call again with one id:\n" + "\n".join(
+                f"[{h}] {_shown(f, guard)}" for f, h in _handles(hits))
+        if not hits:
+            if not pinned:
+                return "nothing saved matches that"
+            f = st.save(what, "core", pinned=True)
+            return f"saved and pinned [{f.id}]"
+        f = st.pin(hits[0], pinned)
+        return f"pinned [{f.id}]" if pinned else f"unpinned [{f.id}]"
+    return _memory(run)
+
+
+def _now() -> float:
+    """The clock memory_remind reads (tests give their own)."""
+    return time.time()
+
+
+@tool()
+def memory_remind(text: str, when: str) -> str:
+    """Remind the user of something at a time ("remind me at five to call Sam"): Auren says it aloud then,
+    once, and keeps it as an open loop. when: the local date and time as YYYY-MM-DDTHH:MM, worked out from
+    the date and time in the snapshot ("at five" is 17:00 today, or tomorrow if that has passed; "in 20
+    minutes" is the snapshot's time plus 20). It must be in the future. text: what to remind them of, said
+    to them ("Call Sam about the lease"). The same text again moves it to the new time."""
+    def run() -> str:
+        import datetime as dt
+
+        from . import memory
+        from .proactive import interrupts_on, scheduler
+        from .settings import current
+        now = dt.datetime.fromtimestamp(_now()).astimezone()
+        r, due = scheduler.remind(memory.open_store(), text, when, now)
+        said = f"reminder set for {scheduler.describe(due, now)} [{r.id}]"
+        if not interrupts_on(current()):
+            said += (" (spoken reminders are off: proactive.interrupts is false, so it will only come up in the "
+                     "briefing; tell the user)")
+        return said
+    return _memory(run)

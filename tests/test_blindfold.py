@@ -43,7 +43,7 @@ class _Voice:
     def __init__(self):
         self.spoken, self.stopped = [], 0
 
-    def speak(self, text):
+    def speak(self, text, cancel=None):
         self.spoken.append(text)
         return True
 
@@ -146,7 +146,7 @@ def test_the_command_saves_it_keeps_the_level_and_shows_it_in_the_state(run):
 def test_reload_picks_it_up_from_config_toml(run):
     async def scenario(d):
         settings.set_value("blindfold.enabled", "true")
-        assert d._reload() == "Auren picked it up"
+        assert await d._reload() == "Auren picked it up"
         assert d.tools.blindfold and _state(d)["blindfold"] is True
     run(scenario)
 
@@ -570,3 +570,16 @@ def test_several_lines_fail_in_a_terminal(keyboard):
     assert kb.text == ""
     screen.type_keys("ls -la")                    # one line is fine (nothing presses Enter)
     assert kb.text == "ls -la"
+
+
+def test_nothing_is_said_unprompted_in_blindfold_and_it_waits(run):
+    """A reminder or briefing due in Blindfold mode isn't said: say() reports it kept quiet, so it is tried
+    again later, like a locked screen."""
+    async def scenario(d):
+        d._blindfold(True)
+        assert await d.say("Time to call Sam", proactive=True) == "quiet"
+        assert d.voice.spoken == [] and not d._played
+        d._blindfold(False)
+        assert await d.say("Time to call Sam", proactive=True) == "finished"
+        assert d.voice.spoken == ["Time to call Sam"]
+    run(scenario)
