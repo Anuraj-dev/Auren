@@ -2,6 +2,7 @@
 Everything here runs in a temporary folder (conftest's _own_memory); nothing waits on time or threads."""
 
 import asyncio
+import datetime
 import fcntl
 import json
 import logging
@@ -593,7 +594,7 @@ def test_the_core_has_pinned_facts_first_then_the_latest(st):
     st.save("Old fact", "core")
     st.save("Name is Sam", "core", pinned=True)
     page = st.read("core.md")
-    page.facts[0].fields["saved"] = "2020-01-01"
+    page.facts[0].fields["saved"] = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()   # older, not aged out
     st.write(page)
     st.save("New fact", "core")
     assert core.render(st) == "- Name is Sam\n- New fact\n- Old fact"
@@ -1025,7 +1026,7 @@ def test_the_switch_from_the_socket(tmp_path):
         replies.append(await d.command("memory maybe"))
         replies.append(await d.command("memory on"))
     d = session(tmp_path, steps)
-    assert replies == [OFF_SAID, "My memory is already off.", "usage: memory on|off", "Okay, memory's on."]
+    assert replies == [OFF_SAID, "My memory is already off.", daemon.Daemon.MEMORY_USAGE, "Okay, memory's on."]
     assert d.said == [] and d.brain.forgot == 2 and memory.enabled()
 
 

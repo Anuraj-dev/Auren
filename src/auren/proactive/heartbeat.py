@@ -10,7 +10,7 @@ Like everything here it needs memory on, and it never runs on macOS.
   the day's remarks are heard, no call is made until the next day.
 - A beat is put off, without a call, while the daemon is busy or a quiet rule holds, and tried again
   every RETRY seconds until the way is clear.
-- The call (oneoff.py, the engine's OneOff with a call slot of its own, so a Stop of the briefing never
+- The call (brain/oneoff.py, the engine's OneOff with a call slot of its own, so a Stop of the briefing never
   stops it nor the other way round) gets the time, the core, the open loops and the recent events. It
   answers NOTHING, and Auren keeps silent, or one short remark, which is queued like any other item (kind
   "heartbeat") and said through the same quiet rules. Only Claude is asked, never Codex: when the call fails
@@ -41,8 +41,8 @@ import logging
 
 from .. import memory
 from ..brain import BrainError, Interrupted
+from ..brain.oneoff import Call
 from . import briefing, heartbeat_on, scheduler
-from .oneoff import Call
 
 log = logging.getLogger("auren")
 RETRY = 60.0                    # seconds before a beat put off (busy, quiet) is tried again

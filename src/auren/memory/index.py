@@ -100,19 +100,35 @@ def fact_body(f: Fact) -> str:
     return f"{f.text}\n{place(f.file)}"
 
 
-def exchange(record: dict, guard: Guard | None = None) -> str | None:
-    """A history record as it is indexed and shown, or None if it's left out (guard: the secrets' values,
-    which it mustn't hold)."""
-    from ..profile.redact import redact
+# A secret-named assignment with a space round its "=" (GITHUB_TOKEN = x), which the redactor's NAME=value
+# lets by.
+SPACED_ASSIGNMENT = re.compile(
+    r"\b\w*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIALS?)\w*(?:\s+=\s*|=\s+)\S", re.I)
+
+
+def secretive(*texts: str, guard: Guard | None = None) -> bool:
+    """The one check for a secret, wherever memory shows or keeps text (the index, extraction, the Memory
+    page, imports): any of them holds a saved secret's value (guard), speaks of one (safety.mentions_secrets,
+    SPOKEN_SECRETS), holds a credential the profile's redactor knows (a token, a Bearer credential, a key in
+    a URL, NAME=value), or a secret-named assignment with spaces (SPACED_ASSIGNMENT)."""
+    from ..profile.redact import has_credential
     from ..safety import mentions_secrets
+    for t in texts:
+        if t and (mentions_secrets(t) or SPOKEN_SECRETS.search(t) or has_credential(t)
+                  or SPACED_ASSIGNMENT.search(t)):
+            return True
+    return bool(guard and guard.holds(*texts))
+
+
+def exchange(record: dict, guard: Guard | None = None) -> str | None:
+    """A history record as it is indexed and shown, or None if it's left out, whole (guard: the secrets'
+    values, which it mustn't hold; secretive)."""
     said, reply = str(record.get("transcript") or "").strip(), str(record.get("reply") or "").strip()
     if record.get("source") == "forget" or not said or "memory_secret" in (record.get("tools") or []):
         return None
-    if any(mentions_secrets(t) or SPOKEN_SECRETS.search(t) for t in (said, reply)):
+    if secretive(said, reply, guard=guard):
         return None
-    if guard and guard.holds(said, reply):
-        return None
-    return redact(f"You said: {said}\nAuren: {reply}" if reply else f"You said: {said}")
+    return f"You said: {said}\nAuren: {reply}" if reply else f"You said: {said}"
 
 
 def day(at) -> str:

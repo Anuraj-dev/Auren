@@ -41,13 +41,13 @@ from dataclasses import dataclass, field
 
 from .. import memory
 from ..brain import BrainError, Interrupted
+from ..brain.oneoff import Call, OneOff
 from . import briefing, interrupts_on, scheduler
 from . import briefing_on as _briefing_on
 from . import state as record
 from .events import POLL_EVERY, Events, failed_services
 from .heartbeat import KIND as HEARTBEAT
 from .heartbeat import Heartbeat
-from .oneoff import Call, OneOff
 from .queue import Queue, merge
 from .quiet import WATCH, Quiet
 

@@ -5,19 +5,24 @@
                           # (Claude starts again); an open `auren chat` starts again before its next answer
   auren memory show       # core.md as it is
   auren memory path       # the memory folder
+  auren memory import history | obsidian [vault]   # facts from past conversations or notes, previewed first
+                          # (memory/imports.py)
 """
 
 from __future__ import annotations
 
 import sys
 
-USAGE = "usage: auren memory on|off|status|show|path"
+USAGE = "usage: auren memory on|off|status|show|path|import"
 SWITCH_WAIT = 120       # seconds: the switch waits for the answer in progress
 
 
 def main(args: list[str]) -> int:
     from .. import config, memory
     cmd = args[0] if args else "status"
+    if cmd == "import":
+        from .imports import main as import_main
+        return import_main(args[1:])
     if len(args) > 1 or cmd not in ("on", "off", "status", "show", "path"):
         print(USAGE, file=sys.stderr)
         return 2

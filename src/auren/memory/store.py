@@ -14,7 +14,9 @@ end of the line, which Markdown viewers (Obsidian, a browser) don't show:
     - Lives in Lisbon <!-- id=51bb07 saved=2026-10-01 replaced=c02d9e -->
 
 The comment holds `key=value` pairs and bare flags: `id` (6 hex characters), `saved` and `used` (dates),
-`pinned`, and `closed` (a finished loop) or `replaced` (the id of the fact that took its place). Closed
+`pinned`, `auto` (when extraction last saved or changed it, to the second, as its `saved` is: memory/extract.py;
+the Memory page lists these),
+and `closed` (a finished loop) or `replaced` (the id of the fact that took its place). Closed
 and replaced facts stay in the file, for the record, but aren't searched or put in the prompt. A list
 item written by hand without a comment is a fact too: its id (12 hex characters) comes from its file and
 text, and the comment is written the next time the store saves that file. Headings and any other lines are
@@ -126,6 +128,12 @@ def reading(root: Path):
 
 def today() -> str:
     return datetime.date.today().isoformat()
+
+
+def now() -> str:
+    """The time to the second (2026-11-29T10:04:31): what extraction marks its saves with (`auto`, and their
+    `saved`), so the newest of a day's sorts first. A date alone reads as that day (age.py)."""
+    return datetime.datetime.now().isoformat(timespec="seconds")
 
 
 @dataclass
@@ -431,11 +439,13 @@ class Store:
             _private(path.parent)
         _write_text(path, page.text())
 
-    def save(self, text: str, where: str = "core", name: str = "", pinned: bool = False) -> Fact:
+    def save(self, text: str, where: str = "core", name: str = "", pinned: bool = False, auto: bool = False) -> Fact:
         """Add a fact (the same text already there is kept, not doubled). For a secret, `name` is its name
-        and `text` its value, kept exactly as it is."""
+        and `text` its value, kept exactly as it is. auto: saved by extraction (marked `auto`)."""
         file = where_file(where, name)
         value = text
+        if file == SECRETS and auto:
+            raise ValueError("extraction never saves secrets")
         if file == SECRETS:
             if not value.strip():
                 raise ValueError("nothing to save")
@@ -464,7 +474,8 @@ class Store:
                         f.fields["pinned"] = ""
                     self.write(page)
                     return f
-            fact = Fact(text, file, {"id": self._new_id(), "saved": today(), **({"pinned": ""} if pinned else {})})
+            fact = Fact(text, file, {"id": self._new_id(), "saved": now() if auto else today(),
+                                     **({"pinned": ""} if pinned else {}), **({"auto": now()} if auto else {})})
             page.lines.append(fact)
             self.write(page)
             return fact
@@ -559,17 +570,23 @@ class Store:
                         f.fields["used"] = day
                 self.write(page)
 
-    def update(self, fact: Fact, text: str) -> Fact:
-        return self._change(fact, lambda page, f: setattr(f, "text", one_line(text)))
+    def update(self, fact: Fact, text: str, auto: bool = False) -> Fact:
+        """New words for a fact (auto: by extraction, which marks it and counts it as used)."""
+        def how(page: Page, f: Fact) -> None:
+            f.text = one_line(text)
+            if auto:
+                f.fields.update(used=today(), auto=now())
+        return self._change(fact, how)
 
     def close(self, fact: Fact) -> Fact:
         """A finished loop: kept in the file, no longer searched or in the core."""
         return self._change(fact, lambda page, f: f.fields.update(closed=today()))
 
-    def replace(self, fact: Fact, text: str) -> Fact:
+    def replace(self, fact: Fact, text: str, auto: bool = False) -> Fact:
         """A fact that is no longer true: the new one is saved and the old one marked as replaced by it."""
         with writing(self.root):
-            new = Fact(one_line(text), fact.file, {"id": self._new_id(), "saved": today()})
+            new = Fact(one_line(text), fact.file, {"id": self._new_id(), "saved": now() if auto else today(),
+                                                   **({"auto": now()} if auto else {})})
 
             def swap(page: Page, f: Fact) -> None:
                 f.fields["replaced"] = new.id

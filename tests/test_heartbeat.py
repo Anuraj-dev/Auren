@@ -13,12 +13,12 @@ import pytest
 
 from auren import config, memory, proactive, settings
 from auren.brain import BrainError, Interrupted
+from auren.brain.oneoff import Call
 from auren.proactive import engine as engine_mod
 from auren.proactive import heartbeat as hb_mod
 from auren.proactive import scheduler
 from auren.proactive import state as record
 from auren.proactive.events import Events
-from auren.proactive.oneoff import Call
 from auren.proactive.quiet import Quiet
 
 linux = pytest.mark.skipif(sys.platform == "darwin", reason="speaking first is Linux only")
@@ -352,10 +352,11 @@ def test_a_failed_claude_call_skips_the_beat_without_a_plain_remark():
 @pytest.mark.parametrize("mode,backup", [("codex", False), ("auto", True)])
 def test_the_heartbeat_never_asks_codex(monkeypatch, mode, backup):
     """With the brain on Codex (or Codex standing in), the real one-off makes no call and the beat is skipped."""
-    from auren.proactive.oneoff import OneOff
+    from auren.brain import oneoff
+    from auren.brain.oneoff import OneOff
     real = OneOff()
     ran = []
-    monkeypatch.setattr(real, "_run", lambda *a, **k: ran.append(a) or (0, "a remark", ""))
+    monkeypatch.setattr(oneoff, "_run", lambda *a, **k: ran.append(a) or (0, "a remark", ""))
     host = Host(heartbeat=True)
     host.brain = types.SimpleNamespace(mode=mode, using_backup=backup)
     e = make(host, model=real)

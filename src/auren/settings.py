@@ -179,7 +179,7 @@ KEYS = [
         "Coding agent for big jobs: auto (Omarchy's default agent, else the first installed), or codex, claude, opencode, ..."),
     Key("memory.enabled", "memory.enabled", True, _boolean,
         "Remember things about you across conversations (false: Auren as it was, nothing read or saved; Linux only)"),
-    Key("memory.extract", "memory.extract", True, _boolean, "Pick up things worth remembering from conversations on its own (not used yet)"),
+    Key("memory.extract", "memory.extract", True, _boolean, "Pick up things worth remembering from conversations on its own: after 5 quiet minutes and before a fresh conversation, a one-off Haiku call reads the new exchanges"),
     Key("proactive.briefing", "proactive.briefing", True, _boolean, "A short spoken summary at the first session of the day and after 4 hours away (needs memory on)"),
     Key("proactive.interrupts", "proactive.interrupts", True, _boolean,
         "Speak up when a reminder is due, an agent job finishes, the battery runs low or an update is ready (needs memory on)"),
