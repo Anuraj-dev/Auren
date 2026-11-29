@@ -60,6 +60,10 @@ SAVE_PRESENT_EVERY = 300.0      # last_present is written at most this often (it
 COMPOSED_FOR = 600.0            # a briefing written but not yet said is kept this long
 POLLED = ("jobs", "jobs_polled", "battery_warned")     # what an events poll changes in the record
 # Said instead of an item whose text holds a saved secret's value.
+JOB_SYSTEM = """A coding agent the user started has finished. From the end of its screen, tell the user what it
+found or did, in one or two short spoken sentences: the actual result (the numbers, names or outcome they
+asked for), not that it finished. Plain words for a voice: no markdown, lists, code or file paths unless one
+is the answer. If it only asks the user something or is stuck, say what it needs. Nothing else."""
 GENERIC = {"reminder": "A reminder you set is due.", "job": "A job has finished.",
            "battery": "Your battery is low.", "update": "An Auren update is ready to install."}
 
@@ -82,8 +86,8 @@ class Proactive:
                  failed: Callable[[], list[str]] = failed_services):
         self.host, self.clock = host, clock
         self.quiet = quiet or Quiet()
-        self.events = events or Events(since=clock())
         self.oneoff = oneoff or OneOff(claude_model="haiku")
+        self.events = events or Events(since=clock(), summarize=self._job_answer)
         self.failed = failed
         self._lock = threading.Lock()           # the record and the queue, for work in memory only
         self._collecting = threading.Lock()     # one collect at a time
@@ -178,6 +182,16 @@ class Proactive:
             record.save(data, gen)
 
     # --- what may be said ---------------------------------------------------------------------------------
+
+    def _job_answer(self, task: str, reply: str) -> str:
+        """A finished agent's answer, as one or two sentences to say (events.py; a worker thread). The text
+        goes through the secret guard with the rest of the item (_safe)."""
+        brain = getattr(self.host, "brain", None)
+        text, _ = self.oneoff.ask(JOB_SYSTEM, f"The task it was given:\n{task or '(not known)'}\n\n"
+                                              f"The end of its screen:\n{reply}",
+                                  mode=getattr(brain, "mode", "auto"),
+                                  backup_first=bool(getattr(brain, "using_backup", False)))
+        return text
 
     def _guard(self):
         """The memory secret guard, or None when memory is off."""

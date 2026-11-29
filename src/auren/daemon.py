@@ -959,7 +959,7 @@ class Daemon:
                     if not want:
                         self._extract_cancel()
                     elif not was:               # what was said while it was off is never looked over
-                        await asyncio.to_thread(extract.skip_to_end, STATE_DIR / "history.jsonl")
+                        await asyncio.to_thread(extract.skip_to_end, memory.HISTORY_FILE)
                 return f"{key} {'on' if want else 'off'}"
         except (OSError, ValueError) as e:      # page.Refused too
             return f"error: {e}"
@@ -1003,7 +1003,7 @@ class Daemon:
     def _history_size(self) -> int:
         """history.jsonl's size now: what an old conversation said ends here (a fresh one starts)."""
         from .memory import extract
-        return extract.history_size(STATE_DIR / "history.jsonl")
+        return extract.history_size(memory.HISTORY_FILE)
 
     def _extract_now(self, upto: int | None = None) -> None:
         """Run extraction now, in a thread, beside whatever else runs (a request, a fresh conversation). upto:
@@ -1029,7 +1029,7 @@ class Daemon:
                 self._extract_again = False
                 upto = self._extract_upto
                 try:
-                    n = await asyncio.to_thread(extract.run, self.brain, None, STATE_DIR / "history.jsonl", upto)
+                    n = await asyncio.to_thread(extract.run, self.brain, None, memory.HISTORY_FILE, upto)
                     if n:
                         log.info("extraction saved or changed %d memories", n)
                 except Exception as e:  # noqa: BLE001 - extraction never takes the daemon down
@@ -1160,7 +1160,7 @@ class Daemon:
         if memory.has_anything() or self._extract_pending():
             return True
         on, gen = memory.state()
-        return on and extract.unread(gen, STATE_DIR / "history.jsonl")
+        return on and extract.unread(gen, memory.HISTORY_FILE)
 
     async def _wipe(self, yes: bool, said: str, source: str, heard_s: float | None, turn: Turn) -> None:
         """The answer to "wipe everything I remember?" (the lock is held). A yes wipes it, and Claude starts

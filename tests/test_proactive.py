@@ -1693,3 +1693,38 @@ def test_an_update_said_while_the_poll_ran_isn_t_queued_again():
     e.events.update = update
     drive(e, 30)
     assert host.spoken == [] and not e.queue
+
+
+def test_a_finished_agent_says_what_it_found_not_only_that_it_finished():
+    """"Update me when it's done": the agent's last reply (after the task's echo) goes to a summarizer, and
+    the result is said with the finish. Without a summary (none, or it fails), only the finish is said."""
+    w = World()
+    w.jobs = {"project-count": {"kind": "claude", "pane_id": "p1", "task": "Count my projects", "started": 1}}
+    w.screens = {"p1": "> Count my projects\nI looked in ~/Projects.\nYou have 14 projects: 9 active, 5 archived.\n"}
+    asked = []
+
+    def summarize(task, reply):
+        asked.append((task, reply))
+        return "You have 14 projects,\n 9 of them active."
+
+    for summary, said in ((summarize, "The Claude job project-count has finished. You have 14 projects, 9 of them active."),
+                          (lambda t, r: (_ for _ in ()).throw(RuntimeError("limit")),
+                           "The Claude job project-count has finished."),
+                          (None, "The Claude job project-count has finished.")):
+        ev = Events(jobs=lambda: w.jobs, statuses=lambda: w.statuses, screen=lambda p: w.screens[p],
+                    battery=dict, update=lambda: w.update, summarize=summary)
+        state: dict = {}
+        w.statuses = {"p1": "working"}
+        assert ev.poll(state, 10.0) == []
+        w.statuses = {"p1": "idle"}
+        got = [e["text"] for e in ev.poll(state, 20.0) if e["kind"] == "job"]
+        assert got == [said]
+    assert asked == [("Count my projects", "I looked in ~/Projects.\nYou have 14 projects: 9 active, 5 archived.")]
+
+
+def test_the_engine_sums_up_a_finished_job_with_the_brains_mode():
+    host = Host()
+    one = FakeOneOff(reply="You have 14 projects.")
+    p = engine_mod.Proactive(host, oneoff=one)
+    assert p._job_answer("Count my projects", "14 projects") == "You have 14 projects."
+    assert one.asked[0]["mode"] == "auto" and "Count my projects" in one.asked[0]["message"]

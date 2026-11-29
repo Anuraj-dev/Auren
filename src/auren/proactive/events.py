@@ -34,6 +34,8 @@ POLL_EVERY = 45.0
 LOW = 15
 EXIT = re.compile(r"AUREN_EXIT=(\d+)")
 RECENT_FOR = 24 * 3600          # events kept for the briefing this long
+ANSWER_CHARS = 4000             # of a finished agent's last reply, what the summary reads (its end)
+SAID_CHARS = 400                # the most of that summary that is said
 
 
 def read_jobs() -> dict:
@@ -78,8 +80,10 @@ def item(key: str, kind: str, text: str, at: float, **extra) -> dict:
 class Events:
     def __init__(self, jobs: Callable[[], dict] = read_jobs, statuses: Callable[[], dict] = agent_statuses,
                  screen: Callable[[str], str] = pane_text, battery: Callable[[], dict] = power,
-                 update: Callable[[], dict] = update_status, since: float = 0.0):
+                 update: Callable[[], dict] = update_status, since: float = 0.0,
+                 summarize: Callable[[str, str], str] | None = None):
         self.jobs, self.statuses, self.screen = jobs, statuses, screen
+        self.summarize = summarize              # (task, the agent's answer) -> what to say of it (a one-off call)
         self.battery, self.update = battery, update
         self.since = since                      # when the loop started: a job started after it is news
         self._failing: set[str] = set()
@@ -138,7 +142,10 @@ class Events:
                 if (before == "working" or new) and now_is in ("idle", "done"):
                     # Told once per piece of work: it may be given more (prompt_agent) and finish again.
                     seen[key] = "idle"
-                    out.append(item(f"job:{key}:{now:.0f}", "job", f"{_who(name, rec)} has finished.", now, job=name))
+                    said = f"{_who(name, rec)} has finished."
+                    if answer := self._answer(rec):
+                        said += " " + answer
+                    out.append(item(f"job:{key}:{now:.0f}", "job", said, now, job=name))
                 else:
                     seen[key] = "working" if now_is in ("working", "blocked") else "idle"
             elif before not in ("finished", "failed"):
@@ -157,6 +164,26 @@ class Events:
                             f"The {name} command failed, with exit code {code}.")
                     out.append(item(f"job:{key}", "job", said, now, job=name, failed=code != 0))
         return whole
+
+    def _answer(self, rec: dict) -> str:
+        """What a finished agent found, in a sentence or two: its last reply on screen, put in spoken words by
+        `summarize`. Empty when there is no summarizer, the screen can't be read or the call fails: then
+        only that it finished is said (asking it is still there: read_agent)."""
+        if self.summarize is None:
+            return ""
+        from ..hands import herdr
+        screen = self._soft("herdr screen", lambda: self.screen(rec.get("pane_id", "")), None)
+        if not screen:
+            return ""
+        task = str(rec.get("task") or "")
+        reply = herdr.reply_after(screen, task)[-ANSWER_CHARS:]
+        if not reply.strip():
+            return ""
+        try:
+            return " ".join(self.summarize(task, reply).split())[:SAID_CHARS]
+        except Exception as e:  # noqa: BLE001 - a failed summary leaves "has finished"
+            log.info("proactive: couldn't sum up a finished job (%s)", type(e).__name__)
+            return ""
 
     # --- battery and update ------------------------------------------------------------------------
 
