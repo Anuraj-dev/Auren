@@ -129,3 +129,15 @@ def test_with_memory_on_and_nothing_saved_no_folder_is_made_either():
     assert memory.enabled()
     assert "<memory>\n- Nothing saved yet.\n</memory>" in prompt.user_message("hi", "Time: 10:00")
     assert not memory.ROOT.exists()                # reading the core doesn't create the folder
+
+
+def test_the_imports_refuse_and_create_nothing(tmp_path, capsys):
+    from auren.memory import cli as memory_cli
+    memory.HISTORY_FILE.write_text('{"at": 1, "transcript": "remember that I like tea", "reply": "Okay."}\n')
+    (tmp_path / "vault").mkdir()
+    (tmp_path / "vault/note.md").write_text("- Likes tea #home\n")
+    off()
+    for args in (["history"], ["history", "--preview"], ["obsidian", str(tmp_path / "vault"), "--tag", "home"]):
+        assert memory_cli.main(["import", *args]) == 1
+    assert "Memory is off" in capsys.readouterr().err
+    assert not [p.name for p in memory.ROOT.parent.iterdir() if p.name.startswith(memory.ROOT.name)]

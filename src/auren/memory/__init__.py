@@ -228,10 +228,14 @@ def set_enabled(on: bool | None) -> None:
 def wipe() -> bool:
     """Delete what is remembered (Store.wipe), after any memory tool still running. True if there was any.
     Asked for and confirmed by the user, it may make memory.lock, memory.gen and memory.tombstones (the
-    hashes of secrets written by hand) with memory off too."""
-    from .store import writing
+    hashes of secrets written by hand) with memory off too. An import's progress (memory.imported) goes
+    too, so importing again starts from the beginning."""
+    from .imports import IMPORTED
+    from .store import beside, writing
     with LOCK, writing(ROOT):
         _bump()
+        with contextlib.suppress(FileNotFoundError):    # an import's progress: what it saved is gone
+            beside(ROOT, IMPORTED).unlink()
         return open_store().wipe()
 
 

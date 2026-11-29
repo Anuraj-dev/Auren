@@ -53,6 +53,9 @@ Status: agreed, not started. The design and its reasons are in
   preview and a confirmation before saving. It can be resumed.
 - `auren memory import obsidian [vault]`: notes the user picks (folder or tag), with the same preview.
 - Tests: batching and resume on a fixture history; the preview writes nothing.
+- (As built: `memory/imports.py` takes its facts from one callable, `imports.extract`, which is
+  `memory.extract.facts`; it keeps only additions and saves them with `memory.extract.apply`. Progress is
+  in `memory.imported`, next to the memory folder.)
 
 ## PR 4: scheduler, reminders, briefing, interruptions
 

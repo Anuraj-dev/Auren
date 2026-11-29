@@ -40,7 +40,7 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 |---|---|
 | `~/.config/auren/` | API key file, settings, vocabulary, instructions, routines, and UI preferences |
 | `~/.local/state/auren/history.jsonl` | Transcripts, replies, tool names, timings, and brain used |
-| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), `.extracted` (how far extraction has read `history.jsonl`), and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt. Next to the folder: `memory.tombstones` (salted hashes of every secret value saved, 0600), `memory.lock` and `memory.gen` (a counter moved on when memory is turned on or off or wiped) |
+| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), `.extracted` (how far extraction has read `history.jsonl`), and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt. Next to the folder: `memory.tombstones` (salted hashes of every secret value saved, 0600), `memory.lock`, `memory.gen` (a counter moved on when memory is turned on or off or wiped) and `memory.imported` (how far `auren memory import history` got: a byte offset into `history.jsonl` and hashes of its first line and of the line before that offset) |
 | `~/.local/state/auren/daemon.log` | Activity, failures, questions, and diagnostic details |
 | `~/.local/state/auren/jobs/` | Shell job output |
 | `~/.local/state/auren/herdr-jobs.json` | Jobs Auren created in herdr |
@@ -86,6 +86,24 @@ arguments of memory tools, their errors and what `memory_secret` returns are not
 **Limitation:** what you say and what Auren replies is written as it is, as before memory, to
 `daemon.log` and `history.jsonl`. If you dictate a password ("remember my door code is 739"), it is in
 those two files, even though memory keeps it out of search and the prompt.
+
+- **Imports:** `auren memory import history` reads `history.jsonl`, and `auren memory import obsidian
+  [vault]` reads the notes you pick from an Obsidian vault (by folder or tag; with no vault named, the
+  one Obsidian has open, from its `obsidian.json`). They use the same one-off Haiku call as extraction
+  (Codex on a usage limit), so the exchanges and notes you import are sent to it, with the facts saved
+  now; past exchanges that hold or speak of a secret are never sent, and neither is a note line that
+  holds a saved secret's value or looks like a password, PIN, key or token. They work in batches, and
+  show each batch's new facts before saving any: only "yes" (or "y") saves that batch, and anything else
+  stops with nothing of it saved. `--preview` shows them all and writes nothing (it still makes the
+  call). An import only adds facts: it never changes, replaces or closes one saved since, and what
+  extraction leaves out (secrets, health and money without "remember") it leaves out too. Nothing that
+  holds a saved secret's value (a forgotten one's too) or looks like a secret is saved or shown, nothing
+  is ever saved to `secrets.md`, and a fact already saved isn't saved twice. Notes whose name, or tags
+  that, say they hold secrets (`passwords.md`) or hold a secret's value are skipped and not listed. The
+  history import can be stopped and run again: `memory.imported` records how far it got, and is written
+  only after a batch you said yes to; extraction's `.extracted` is never moved. A wipe deletes it, and
+  a wipe or turning memory off while an import asks saves nothing. With memory off, both commands say
+  so and read, send and write nothing.
 
 - **Off:** say "turn off your memory" (or `auren memory off`, or `memory.enabled = false`). Nothing is read
   or written in the memory folder or next to it, and the prompt and tools are what they were without

@@ -75,6 +75,21 @@ The brain gets five tools: `memory_search`, `memory_secret`, `memory_save`, `mem
   wiping it takes the same locks and moves `memory.generation()` on: a tool call that began before (an
   interrupted answer's, another process's) does nothing and says so.
 
+`auren memory import history [--preview] [--restart] [--batch N]` and `auren memory import obsidian
+[vault] [--folder F]... [--tag T]... [--preview] [--batch N]` (`memory/imports.py`) don't involve the
+daemon. They read their source in batches (20 exchanges or note pieces; a note is given to the model as an
+exchange of what was said), and give each batch to `imports.extract`, which is `memory.extract.facts`.
+Only its additions are kept and shown (an import reads the past, so it never updates, replaces or closes a
+fact); only a "yes" saves that batch, through `memory.extract.apply(ops, gen=gen)` with the generation
+taken when the command began, so nothing is saved if memory was turned off, switched or wiped since,
+including during the question. Additions that hold a secret's value or look like one, or that are already
+saved, are left out. The history import keeps its own place in `memory.imported` (next to the memory
+folder; `--restart` starts from the beginning; a history.jsonl replaced or shortened starts again), written
+only after a saved batch, never going back, and removed by a wipe; it never passes `checkpoint` to
+`apply`. If no model answers (`BrainError`, `UsageLimit`), it stops with that batch unsaved. Without
+`--folder` or `--tag`, the Obsidian import lists the vault's folders and tags and asks which. With memory
+off (or on macOS) both refuse before reading anything.
+
 With memory on, "clear your memory" goes to the brain, which asks whether you mean a fresh conversation
 or a wipe; with memory off it is a fresh conversation, as before.
 

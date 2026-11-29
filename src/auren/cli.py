@@ -4,7 +4,7 @@
   auren setup                 # set Auren up for you: talk keys, bar plugin, API key, voice, services
   auren doctor                # what works on this machine, and how to fix what doesn't
   auren config                # settings (~/.config/auren/config.toml): show, get, set, edit
-  auren memory                # what Auren remembers about you: on, off, status, show, path
+  auren memory                # what Auren remembers about you: on, off, status, show, path, import
   auren voice-model           # download the voice model and its four voices (auren setup runs this)
   auren phone pair            # pair the phone app (also: auren phone devices, auren phone revoke <id>)
   auren update                # check for a newer version, and install it if you say so
