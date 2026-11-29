@@ -39,7 +39,7 @@ def main(args: list[str]) -> int:
     print(f"memory: {state}")
     print(f"folder: {memory.ROOT}")
     print(f"files: {st.count()}")
-    print(f"core: about {tokens(render(st))} of {BUDGET} tokens")
+    print(f"core: about {tokens(render(st) or '')} of {BUDGET} tokens")
     return 0
 
 

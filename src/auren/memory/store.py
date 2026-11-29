@@ -16,8 +16,9 @@ end of the line, which Markdown viewers (Obsidian, a browser) don't show:
 The comment holds `key=value` pairs and bare flags: `id` (6 hex characters), `saved` and `used` (dates),
 `pinned`, and `closed` (a finished loop) or `replaced` (the id of the fact that took its place). Closed
 and replaced facts stay in the file, for the record, but aren't searched or put in the prompt. A list
-item written by hand without a comment is a fact too: its id comes from its text, and the comment is
-written the next time the store saves that file. Headings and any other lines are kept as they are.
+item written by hand without a comment is a fact too: its id (12 hex characters) comes from its file and
+text, and the comment is written the next time the store saves that file. Headings and any other lines are
+kept as they are.
 
 In secrets.md a fact is `- name: value`. The store writes the value as a JSON string (`- wifi: "a  b"`),
 so that it comes back exactly as it was given: spaces, `<!--` and any character included. A value
@@ -25,8 +26,9 @@ written by hand without the quotes is taken as it is.
 
 Every write goes to a temporary file in the same folder and is renamed over the old one, so a crash
 leaves the old file or the new one, never half of one. Files are mode 0600 in a folder of mode 0700.
-A fact's id is in one place: read twice (a pin that stopped half way), it is one fact, the first copy
-(core.md's); forgetting it removes every copy.
+A fact is in one place: the same id with the same text, read twice (a pin that stopped half way), is one
+fact, the first copy (core.md's), and forgetting it removes every copy. The same id with other texts (an id
+copied by hand) is that many facts: forgetting or pinning by that id asks which one.
 
 Next to the memory folder, not in it (a wipe removes the folder whole, and memory off creates nothing in
 it), are:
@@ -55,7 +57,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .guard import TOMBSTONES, Guard, digest, words
+from .guard import TOMBSTONES, Guard, marks
 
 PLACES = ("core", "prefs", "loops", "people", "projects", "secrets")
 NAMED = ("people", "projects")             # one file per person or project
@@ -64,7 +66,7 @@ TITLES = {"core": "Core", "prefs": "Preferences", "loops": "Open loops", "secret
 
 _ITEM = re.compile(r"^(?P<lead>\s*[-*]\s+)(?P<text>.*?)\s*(?:<!--(?P<meta>[^>]*)-->)?\s*$")
 LOCKFILE = ".lock"                         # memory.lock: the memory folder's name with this after it
-_held = threading.local()                  # this thread's hold on it: "read" or "write", and how deep
+_held = threading.local()                  # this thread's holds, by lock file: ["read" or "write", how deep]
 
 
 def beside(root: Path, suffix: str) -> Path:
@@ -75,17 +77,18 @@ def beside(root: Path, suffix: str) -> Path:
 
 @contextlib.contextmanager
 def _locked(root: Path, exclusive: bool):
-    held = getattr(_held, "mode", None)
-    if held:                                # re-entered within a thread: a read inside a write is fine
-        if exclusive and held != "write":
+    path = beside(root, LOCKFILE)
+    holds = _held.__dict__.setdefault("holds", {})
+    key = os.path.abspath(path)
+    if held := holds.get(key):              # re-entered within a thread, on these files: a read inside a write is fine
+        if exclusive and held[0] != "write":
             raise RuntimeError("a change to the memory files can't begin while they are only being read")
-        _held.depth += 1
+        held[1] += 1
         try:
             yield
         finally:
-            _held.depth -= 1
+            held[1] -= 1
         return
-    path = beside(root, LOCKFILE)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     while True:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -101,11 +104,11 @@ def _locked(root: Path, exclusive: bool):
         if same:
             break
         os.close(fd)
-    _held.mode, _held.depth = ("write" if exclusive else "read"), 1
+    holds[key] = ["write" if exclusive else "read", 1]
     try:
         yield
     finally:
-        _held.mode, _held.depth = None, 0
+        del holds[key]
         os.close(fd)                        # releases the flock
 
 
@@ -134,7 +137,12 @@ class Fact:
 
     @property
     def id(self) -> str:
-        return self.fields.get("id") or hashlib.sha1(f"{self.file}\n{self.text}".encode()).hexdigest()[:6]
+        return self.fields.get("id") or hashlib.sha1(f"{self.file}\n{self.text}".encode()).hexdigest()[:12]
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """What makes two lines one fact (a copy left by a pin that stopped half way): its id and text."""
+        return self.id, _normal(self.text)
 
     @property
     def pinned(self) -> bool:
@@ -264,7 +272,8 @@ class Store:
         return sorted(f for f in found if f != SECRETS and not f.startswith("."))
 
     def read(self, file: str) -> Page:
-        """One file. A fact whose id is there twice is the first one (the other is dropped when it's saved)."""
+        """One file. A fact there twice (its id and text) is the first one (the other is dropped when it's
+        saved); the same id with another text is another fact."""
         try:
             raw = (self.root / file).read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -273,21 +282,22 @@ class Store:
         seen = set()
         for line in raw.splitlines():
             fact = parse_line(line, file)
-            if fact and fact.id in seen:
+            if fact and fact.key in seen:
                 continue
             if fact:
-                seen.add(fact.id)
+                seen.add(fact.key)
             lines.append(fact if fact else line)
         return Page(file, lines)
 
     def facts(self, files: list[str] | None = None, inactive: bool = False) -> list[Fact]:
-        """The facts of these files (all of them but secrets.md), each id once: the first file's (core.md)."""
+        """The facts of these files (all of them but secrets.md), each once (its id and text): the first
+        file's (core.md)."""
         out, seen = [], set()
         for file in self.files() if files is None else files:
             for x in self.read(file).facts:
-                if x.id not in seen and (inactive or x.active):
+                if x.key not in seen and (inactive or x.active):
                     out.append(x)
-                seen.add(x.id)
+                seen.add(x.key)
         return out
 
     def find(self, what: str, secrets: bool = False) -> list[Fact]:
@@ -328,34 +338,43 @@ class Store:
     def tombstones_file(self) -> Path:
         return beside(self.root, TOMBSTONES)
 
-    def tombstones(self) -> tuple[bytes, dict[int, set[str]]]:
-        """The salt and the hashes of every secret value saved, by number of words."""
+    def tombstones(self) -> tuple[bytes, dict[int, set[str]], dict[int, set[str]]]:
+        """The salt and the hashes of every secret value saved: of its words, by number of words, and of
+        the value as it is, by number of pieces (guard.py)."""
         try:
             lines = self.tombstones_file.read_text(encoding="utf-8").splitlines()
         except (FileNotFoundError, UnicodeDecodeError):
-            return b"", {}
-        salt, buried = b"", {}
+            return b"", {}, {}
+        salt, buried, raw = b"", {}, {}
         for line in lines:
             parts = line.split()
-            if len(parts) == 2 and parts[0] == "salt":
+            if len(parts) != 2:
+                continue
+            if parts[0] == "salt":
                 with contextlib.suppress(ValueError):
                     salt = bytes.fromhex(parts[1])
-            elif len(parts) == 2 and parts[1].isdigit():
+            elif parts[1].isdigit():
                 buried.setdefault(int(parts[1]), set()).add(parts[0])
-        return salt, buried
+            elif parts[1].startswith("=") and parts[1][1:].isdigit():
+                raw.setdefault(int(parts[1][1:]), set()).add(parts[0])
+        return salt, buried, raw
 
     def guard(self) -> Guard:
         """What must never be shown: the secrets' values now, and every one saved before."""
-        salt, buried = self.tombstones()
-        return Guard(self.secret_values(), salt, buried)
+        return Guard(self.secret_values(), *self.tombstones())
+
+    @staticmethod
+    def _kept(salt: bytes, buried: dict, raw: dict) -> set[tuple[str, str]]:
+        return ({(h, str(n)) for n, hs in buried.items() for h in hs}
+                | {(h, f"={n}") for n, hs in raw.items() for h in hs})
 
     def bury(self, values: list[str]) -> None:
         """Add these values to the tombstones (those already there are kept once)."""
-        values = [w for v in values if (w := words(v))]
+        values = [v for v in values if str(v).strip()]
         if not values:
             return
         with writing(self.root):
-            salt, buried = self.tombstones()
+            salt, buried, raw = self.tombstones()
             path = self.tombstones_file
             try:
                 old = path.read_text(encoding="utf-8").splitlines()
@@ -364,26 +383,26 @@ class Store:
             if not salt:
                 salt = os.urandom(16)
                 old = [f"salt {salt.hex()}"]
-            new = []
+            kept, new = self._kept(salt, buried, raw), []
             for v in values:
-                h, n = digest(salt, v), len(v)
-                if h not in buried.get(n, ()):
-                    buried.setdefault(n, set()).add(h)
-                    new.append(f"{h} {n}")
+                for mark in marks(salt, v):
+                    if mark not in kept:
+                        kept.add(mark)
+                        new.append(" ".join(mark))
             if new or not path.exists():
                 _write_text(path, "".join(line + "\n" for line in old + new))
 
     def bury_secrets(self) -> None:
-        """Keep a hash of each secret now in secrets.md (one written by hand too): done before anything
+        """Keep the hashes of each secret now in secrets.md (one written by hand too): done before anything
         that changes the files, and before a search, so a value written there by hand stays out after it's
         forgotten, changed or wiped."""
-        values = [w for v in self.secret_values() if (w := words(v))]
+        values = self.secret_values()
         if not values:
             return
-        salt, buried = self.tombstones()
-        if salt and all(digest(salt, v) in buried.get(len(v), ()) for v in values):
+        salt, buried, raw = self.tombstones()
+        if salt and all(m in self._kept(salt, buried, raw) for v in values for m in marks(salt, v)):
             return
-        self.bury(self.secret_values())
+        self.bury(values)
 
     def count(self) -> int:
         return len(self.files()) + (1 if (self.root / SECRETS).is_file() else 0)
@@ -454,7 +473,7 @@ class Store:
             self.bury_secrets()
             page = self.read(fact.file)
             for f in page.facts:
-                if f.id == fact.id:
+                if f.key == fact.key:
                     how(page, f)
                     self.write(page)
                     return f
@@ -464,15 +483,16 @@ class Store:
         """Forget a fact: every copy of its id, in whichever file."""
         with writing(self.root):
             self.bury_secrets()
-            if not self._drop(fact.id, self.files() + [SECRETS]):
+            if not self._drop(fact, self.files() + [SECRETS]):
                 raise ValueError("that memory is gone")
 
-    def _drop(self, id: str, files: list[str]) -> list[str]:
-        """Remove the facts with this id from these files (writing() held); the files it was in."""
+    def _drop(self, fact: Fact, files: list[str]) -> list[str]:
+        """Remove this fact, every copy of it (its id and text), from these files (writing() held); the files
+        it was in."""
         out = []
         for file in files:
             page = self.read(file)
-            kept = [x for x in page.lines if not (isinstance(x, Fact) and x.id == id)]
+            kept = [x for x in page.lines if not (isinstance(x, Fact) and x.key == fact.key)]
             if len(kept) != len(page.lines):
                 page.lines = kept
                 self.write(page)
@@ -496,9 +516,9 @@ class Store:
         with writing(self.root):
             self.bury_secrets()
             core = self.read("core.md")
-            there = next((f for f in core.facts if f.id == fact.id), None)
+            there = next((f for f in core.facts if f.key == fact.key), None)
             if there is None:
-                now = next((f for f in self.read(fact.file).facts if f.id == fact.id), None)
+                now = next((f for f in self.read(fact.file).facts if f.key == fact.key), None)
                 if now is None:
                     raise ValueError("that memory is gone")
                 if not core.lines:
@@ -510,23 +530,23 @@ class Store:
                 there.fields["pinned"] = ""
                 self.write(core)
             # Then the old copy, and any other: a pin that stopped here is done again without a second copy.
-            self._drop(fact.id, [f for f in self.files() if f != "core.md"])
+            self._drop(there, [f for f in self.files() if f != "core.md"])
             return there
 
     def touch(self, facts: list[Fact]) -> None:
         """Mark facts as used today (search returned them): written only when the date changes."""
         day = today()
-        by_file: dict[str, set[str]] = {}
+        by_file: dict[str, set[tuple[str, str]]] = {}
         for f in facts:
             if f.fields.get("used") != day:
-                by_file.setdefault(f.file, set()).add(f.id)
+                by_file.setdefault(f.file, set()).add(f.key)
         if not by_file:
             return
         with writing(self.root):
             for file, ids in by_file.items():
                 page = self.read(file)
                 for f in page.facts:
-                    if f.id in ids:
+                    if f.key in ids:
                         f.fields["used"] = day
                 self.write(page)
 

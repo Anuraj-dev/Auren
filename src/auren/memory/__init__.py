@@ -6,28 +6,38 @@ nothing here runs: the prompt, the messages and the tool list are what they were
 memory folder is neither read nor written. Turning it back on picks up the same files.
 
 The switch is the same for every process that runs a brain (the daemon, `auren chat`, `auren ask`): each
-reads memory.enabled from config.toml (again only when the file changed) when a request starts and at each
-memory tool call. `switch()` changes it, and `wipe()` deletes what is remembered; both move `generation()`
-on (memory.gen, next to the memory folder, so that memory off creates nothing in it), holding the files'
-lock alone (store.writing). A memory tool holds that lock and LOCK for the whole of its work, and does
-nothing if memory is off or the generation isn't the one its request started with: a tool call that was
-running when memory went off or was wiped (an interrupted answer's, another process's) finds it so when it
-gets the lock. A process whose brain was started with another `state()` starts it again before it answers
-(its prompt and tools are fixed when it starts): the daemon, and `auren chat` before each message.
+reads memory.enabled from config.toml (again only when the file changed). A request takes `state()` once,
+when it begins: on or off, and the generation. Its brain, the core in its message and its memory tools all
+go by that one reading. `switch()` changes it, and `wipe()` deletes what is remembered; both move
+`generation()` on (memory.gen, next to the memory folder), holding the files' lock alone (store.writing).
+A memory tool holds that lock and LOCK for the whole of its work, and does nothing if memory is off or the
+generation isn't its request's: a tool call that was running when memory went off or was wiped (an
+interrupted answer's, another process's), or that belongs to a request that began before, finds it so
+when it gets the lock. A process whose brain was started with another state starts it again before it
+answers (its prompt and tools are fixed when it starts): the daemon, and `auren chat` before each message.
 
-If config.toml can't be read (a mistake in it, while it's being edited), the last value read stays.
+If config.toml can't be read or says something other than true or false (a mistake in it, a file that
+can't be opened), memory is off, and that is logged once. So is a memory.gen that can't be read: the
+generation is then taken as changed (every brain starts again) and written anew.
+
+Memory off makes no file: nothing in the memory folder, nor next to it (memory.lock, memory.gen), unless
+some are there already. Only an explicit act does: turning it on, or a wipe the user confirmed.
 """
 
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
+import secrets
 import tempfile
 import threading
 from pathlib import Path
 
 from .. import config
 from ..config import HISTORY, MEMORY_DIR
+
+log = logging.getLogger("auren.memory")
 
 ROOT: Path = MEMORY_DIR
 HISTORY_FILE: Path = HISTORY
@@ -40,7 +50,8 @@ GEN = ".gen"                        # memory.gen: the memory folder's name with 
 
 LOCK = threading.RLock()
 _state: bool | None = None          # set by set_enabled (tests): None, config.toml decides
-_read: tuple[tuple, bool] | None = None   # config.toml as last read: (path, inode, mtime, size), memory.enabled
+_read: tuple[tuple, bool] | None = None   # config.toml as last read: (path, inode, times, size), memory.enabled
+_warned: str | None = None          # the last problem logged (each is logged once)
 
 
 def enabled() -> bool:
@@ -52,27 +63,46 @@ def enabled() -> bool:
     return _configured()
 
 
+def _warn(problem: str) -> None:
+    global _warned
+    if problem != _warned:
+        _warned = problem
+        log.warning("%s: memory is off until it's fixed", problem)
+
+
 def _configured() -> bool:
-    """memory.enabled in config.toml, read again only when the file changed (it is asked often)."""
+    """memory.enabled in config.toml, read again only when the file changed (it is asked often). No file
+    yet: on (the default). A file that can't be read, isn't TOML, or says anything but true or false: off."""
     global _read
     from .. import settings
     path = settings.CONFIG_FILE
     try:
         st = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return True                 # no config.toml yet: the default
-    key = (str(path), st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError as e:
+        _warn(f"{path} can't be read ({type(e).__name__})")
+        return False
+    key = (str(path), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     if _read is not None and _read[0] == key:
         return _read[1]
-    last = _read[1] if _read is not None and _read[0][0] == key[0] else True
     import tomlkit
     try:
-        text = path.read_text()
-        tomlkit.parse(text)
-    except (OSError, ValueError, tomlkit.exceptions.TOMLKitError):
-        on = last                   # being edited: what it said before
+        doc = tomlkit.parse(path.read_text())
+    except (OSError, UnicodeDecodeError, ValueError, tomlkit.exceptions.TOMLKitError) as e:
+        _warn(f"{path} can't be read ({type(e).__name__})")
+        on = False
     else:
-        on = settings.read(text)[0].get("memory.enabled", True) is not False
+        try:
+            value = settings._lookup(doc, "memory.enabled")
+        except KeyError:
+            on = True               # not set: the default
+        else:
+            try:
+                on = settings._boolean(settings._plain(value))
+            except ValueError:
+                _warn(f"memory.enabled in {path} isn't true or false")
+                on = False
     _read = (key, on)
     return on
 
@@ -82,53 +112,109 @@ def _gen_file() -> Path:
     return beside(ROOT, GEN)
 
 
-def generation() -> int:
-    """How many times memory was turned on or off or wiped (memory.gen; 0 before the first)."""
-    try:
-        return int(_gen_file().read_text().strip() or 0)
-    except (OSError, ValueError):
-        return 0
-
-
-def _bump() -> None:
-    """Move generation() on (the files' lock is held alone)."""
+def generation() -> int | None:
+    """How many times memory was turned on or off or wiped (memory.gen; 0 before the first). None if
+    memory.gen is there but can't be read: a generation no turn began with."""
     path = _gen_file()
+    try:
+        text = path.read_text().strip()
+    except FileNotFoundError:
+        return 0
+    except (OSError, UnicodeDecodeError):
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _bump() -> int:
+    """Move generation() on (the files' lock is held alone), and return it. One that couldn't be read is
+    written anew with a number no process has seen."""
+    path = _gen_file()
+    now = generation()
+    new = now + 1 if now is not None else secrets.randbits(48) + 1
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(f"{generation() + 1}\n")
+            f.write(f"{new}\n")
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    return new
+
+
+def _anything() -> bool:
+    """Is there a memory folder, or a file next to it (memory.lock, memory.gen, memory.tombstones)?"""
+    from .guard import TOMBSTONES
+    from .store import LOCKFILE, beside
+    return ROOT.exists() or any(beside(ROOT, s).exists() for s in (LOCKFILE, GEN, TOMBSTONES))
 
 
 def state() -> tuple[bool, int]:
-    """What a brain started now would be given: memory on or off, and the generation. A process whose brain
-    was started with another one starts it again before it answers."""
-    if config.MAC:
+    """What a brain started now would be given: memory on or off, and the generation (0 when off: it
+    doesn't matter then). A request takes it once, when it begins: its brain, the core in its message and
+    its memory tools all go by it. Off reads nothing and makes nothing."""
+    if config.MAC or not enabled():
         return False, 0
-    from .store import reading
+    from .store import reading, writing
     with reading(ROOT):
-        return enabled(), generation()
+        on, gen = enabled(), generation()
+    if not on:
+        return False, 0
+    if gen is None:                 # unreadable: changed, for every process; written anew
+        _warn(f"{_gen_file()} can't be read")
+        try:
+            with LOCK, writing(ROOT):
+                gen = generation()
+                if gen is None:
+                    gen = _bump()
+                if not enabled():
+                    return False, 0
+        except OSError as e:
+            log.warning("memory.gen can't be written (%s): memory is off", type(e).__name__)
+            return False, 0
+    return True, gen
 
 
 def switch(on: bool) -> bool:
-    """Turn memory on or off for every process: memory.enabled in config.toml (if it says otherwise), and
-    the generation moved on, after any memory tool still running. False if config.toml can't be saved
-    (nothing changes then)."""
+    """Turn memory on or off for every process: the generation moved on, after any memory tool still
+    running, then memory.enabled in config.toml (if it says otherwise). False if config.toml can't be
+    saved (it says what it said; the generation has moved on, which only starts brains again). Turning it
+    off when there is no memory at all (no folder, nothing next to it) changes config.toml alone."""
     global _state
     from ..settings import save
     from .store import writing
-    with LOCK, writing(ROOT):
-        if _configured() != on and not save({"memory.enabled": on}):
-            return False
-        if _state is not None:
-            _state = on
-        _bump()
-        return True
+    with LOCK:
+        if not on and not _anything():
+            if _configured() and not save({"memory.enabled": False}):
+                return False
+            if _state is not None:
+                _state = False
+            return True
+        with writing(ROOT):
+            _bump()
+            if _configured() != on and not save({"memory.enabled": on}):
+                return False
+            if _state is not None:
+                _state = on
+            return True
+
+
+def changed() -> tuple[bool, int]:
+    """memory.enabled was changed in config.toml by hand (and the daemon told, `auren config set`): that is
+    a switch too. The generation moves on, as switch() moves it, and the state is as it is now. Raises
+    OSError if memory.gen can't be written."""
+    from .store import writing
+    with LOCK:
+        if not enabled() and not _anything():
+            return False, 0
+        with writing(ROOT):
+            gen = _bump()
+            return (True, gen) if enabled() else (False, 0)
 
 
 def set_enabled(on: bool | None) -> None:
@@ -141,7 +227,9 @@ def set_enabled(on: bool | None) -> None:
 
 
 def wipe() -> bool:
-    """Delete what is remembered (Store.wipe), after any memory tool still running. True if there was any."""
+    """Delete what is remembered (Store.wipe), after any memory tool still running. True if there was any.
+    Asked for and confirmed by the user, it may make memory.lock, memory.gen and memory.tombstones (the
+    hashes of secrets written by hand) with memory off too."""
     from .store import writing
     with LOCK, writing(ROOT):
         _bump()
