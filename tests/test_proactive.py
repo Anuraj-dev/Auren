@@ -8,8 +8,6 @@ import datetime as dt
 import json
 import logging
 import os
-import signal
-import subprocess
 import sys
 import threading
 import time
@@ -18,19 +16,20 @@ import types
 import pytest
 
 from auren import daemon, memory, settings, tools
-from auren.brain import BrainError, Interrupted, UsageLimit
+from auren.brain import BrainError, Interrupted
+from auren.brain import oneoff as oneoff_mod
+from auren.brain.oneoff import Call, OneOff
 from auren.proactive import briefing, scheduler
 from auren.proactive import engine as engine_mod
 from auren.proactive import events as events_mod
-from auren.proactive import oneoff as oneoff_mod
 from auren.proactive import state as record
 from auren.proactive.events import POLL_EVERY, Events, failed_services
-from auren.proactive.oneoff import Call, OneOff
 from auren.proactive.queue import Queue, merge
 from auren.proactive.quiet import OWN_STREAM, PAUSE_AFTER, Quiet, dnd, fullscreen, locked, mic
 from auren.safety import TOKEN_TTL
 from auren.tools import Runtime
 
+oneoff_run = oneoff_mod._run                    # the real one, before conftest's stand-in
 linux = pytest.mark.skipif(sys.platform == "darwin", reason="speaking first is Linux only")
 DAY = dt.datetime(2026, 11, 30, 9, 0)            # a Monday morning, local time
 
@@ -1040,228 +1039,19 @@ def test_with_briefing_off_no_briefing_is_queued():
     assert host.spoken == [] and not e.queue
 
 
-# --- the one-off call ---------------------------------------------------------------------------------
-
-def test_the_one_off_call_is_claude_alone_and_any_failure_leaves_the_plain_one(monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
-    o = OneOff()
-    calls = []
-    failure = {"error": None}
-
-    def claude(system, message, call=None):
-        calls.append("claude")
-        if failure["error"]:
-            raise failure["error"]
-        return "**Good morning.** Nothing new."
-    o.claude = claude
-    assert not hasattr(o, "codex")                                   # no other model to fall back on
-    assert o.ask("s", "m") == ("Good morning. Nothing new.", "claude") and calls == ["claude"]
-    for err in (UsageLimit("You've hit your limit"), BrainError("claude failed: overloaded")):
-        failure["error"] = err
-        calls.clear()
-        with pytest.raises(BrainError):
-            o.ask("s", "m")
-        assert calls == ["claude"]                                   # tried once, nothing else
-    failure["error"] = None
-    calls.clear()
-    for kw in ({"mode": "codex"}, {"backup_first": True}):           # the brain is on Codex: not even Claude
-        with pytest.raises(BrainError):
-            o.ask("s", "m", **kw)
-    assert calls == []
-    assert o.ask("s", "m", mode="claude")[1] == "claude"
-    monkeypatch.setattr("shutil.which", lambda name: None)
-    calls.clear()
-    with pytest.raises(BrainError, match="isn't installed"):
-        o.ask("s", "m")
-    assert calls == []
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/" + name)
-    failure["error"] = Interrupted("cancelled")
-    with pytest.raises(Interrupted):
-        o.ask("s", "m")
-
-
-def test_the_one_off_claude_call_runs_without_tools_settings_or_a_session(monkeypatch):
-    o = OneOff()
-    seen = {}
-
-    def run(cmd, stdin, cwd, call=None):
-        seen["cmd"], seen["stdin"] = cmd, stdin
-        return 0, json.dumps({"result": "Good morning.", "is_error": False}), ""
-    o._run = run
-    assert o.claude("system", "facts") == "Good morning."
-    cmd = seen["cmd"]
-    assert cmd[:4] == ["claude", "-p", "--model", "haiku"] and seen["stdin"] == "facts"
-    for flag in ("--no-session-persistence", "--strict-mcp-config", "--tools"):
-        assert flag in cmd
-    assert cmd[cmd.index("--setting-sources") + 1] == "local"
-    for said in ("Claude usage limit reached", "You've hit your limit · resets 3pm"):
-        o._run = lambda cmd, stdin, cwd, call=None, said=said: (1, json.dumps({"result": said, "is_error": True}), "")
-        with pytest.raises(UsageLimit):
-            o.claude("system", "facts")
-
-
-class _Ran:
-    """A process that ends at once; what it was started with is kept."""
-    pid = 777
-    returncode = 0
-    made = []
-
-    def __init__(self, cmd, stdin=None, **kwargs):
-        self.cmd, self.stdin, self.kwargs = cmd, stdin, kwargs
-        self.fed = stdin.read() if hasattr(stdin, "read") else stdin
-        self.stdout, self.stderr = _Pipe(), _Pipe()
-        _Ran.made.append(self)
-
-    def communicate(self, input=None, timeout=None):
-        assert input is None                                         # nothing written down a pipe
-        return b"out", b""
-
-    def poll(self):
-        return 0
-
-    def kill(self):
-        pass
-
-    def wait(self, timeout=None):
-        return 0
-
-
-def test_the_message_goes_in_from_a_file_and_the_group_is_killed_after_its_leader_exits(monkeypatch):
-    killed = []
-    _Ran.made = []
-    monkeypatch.setattr(oneoff_mod.subprocess, "Popen", _Ran)
-    monkeypatch.setattr(oneoff_mod.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
-    message = "facts " * 100_000                                       # more than a pipe holds
-    assert OneOff()._run(["claude", "-p"], message, None) == (0, "out", "")
-    p = _Ran.made[0]
-    assert p.stdin is not subprocess.PIPE and hasattr(p.stdin, "fileno")       # a file, not a pipe
-    assert p.fed == message.encode()
-    assert p.kwargs["start_new_session"] is True
-    assert killed == [(777, signal.SIGKILL)]                           # the group, though the leader is gone
-
-
-def test_after_stop_no_call_starts_even_one_made_before(monkeypatch):
-    _Ran.made = []
-    monkeypatch.setattr(oneoff_mod.subprocess, "Popen", _Ran)
-    o = OneOff()
-    early = o.call()
-    o.stop()
-    for c in (early, o.call(), None):
-        with pytest.raises(Interrupted):
-            o._run(["claude", "-p"], "facts", None, c)
-    assert _Ran.made == []
-
+# --- the one-off call (brain.oneoff, tests/test_oneoff.py) ---------------------------------------------
 
 @linux
-def test_a_call_that_can_t_start_fails_and_the_briefing_is_the_plain_one(monkeypatch):
+def test_a_call_that_can_t_start_leaves_the_plain_briefing(monkeypatch):
     def broken(cmd, **kwargs):
         raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(oneoff_mod, "_run", oneoff_run)
     monkeypatch.setattr(oneoff_mod.subprocess, "Popen", broken)
     monkeypatch.setattr(oneoff_mod.shutil, "which", lambda name: "/usr/bin/" + name)
-    with pytest.raises(BrainError, match="couldn't start"):
-        OneOff()._run(["claude", "-p"], "facts", None)
     host = Host()
     e = make(host, Clock(at(9)), oneoff=OneOff())
     drive(e, 30)
     assert len(host.spoken) == 1 and host.spoken[0][0].startswith("Good morning.") and host.spoken[0][2] == "none"
-
-
-def test_a_stopped_one_off_call_is_interrupted_and_each_call_stops_alone():
-    o = OneOff()
-    mine, other = o.call(), o.call()
-    mine.stop()
-    with pytest.raises(Interrupted):
-        o._run(["true"], "", None, mine)
-    assert o._run(["true"], "", None, other)[0] == 0                  # another call isn't touched
-    o.stop()                                                         # the loop turned off: every call
-    with pytest.raises(Interrupted):
-        o._run(["true"], "", None)
-
-
-class _Pipe:
-    def __init__(self):
-        self.closed = False
-
-    def close(self):
-        self.closed = True
-
-
-class _Stuck:
-    """A process whose leader exits when killed, while a descendant outside its group keeps its pipes
-    open: communicate() never returns."""
-    pid = 4242
-    made = []
-
-    def __init__(self, cmd, **kwargs):
-        self.kwargs = kwargs
-        self.stdout, self.stderr = _Pipe(), _Pipe()
-        self.on_wait = None
-        self.returncode = None
-        _Stuck.made.append(self)
-
-    def communicate(self, input=None, timeout=None):
-        if self.on_wait:
-            self.on_wait()
-        raise subprocess.TimeoutExpired("x", timeout)
-
-    def poll(self):
-        return self.returncode
-
-    def kill(self):
-        self.returncode = -9                                         # the leader is gone
-
-    def wait(self, timeout=None):
-        if self.returncode is None:
-            raise subprocess.TimeoutExpired("x", timeout)
-        return self.returncode
-
-
-def _stuck(monkeypatch, step):
-    killed = []
-    t = [0.0]
-
-    def tick():
-        t[0] += step
-        return t[0]
-    _Stuck.made = []
-    _Stuck.after_exit = after = []                                   # group kills once the leader had exited
-
-    def killpg(pid, sig):
-        killed.append((pid, sig))
-        if any(p.returncode is not None for p in _Stuck.made):
-            after.append((pid, sig))
-    monkeypatch.setattr(oneoff_mod.subprocess, "Popen", _Stuck)
-    monkeypatch.setattr(oneoff_mod.os, "killpg", killpg)
-    monkeypatch.setattr(oneoff_mod, "time", types.SimpleNamespace(monotonic=tick))
-    return killed, t
-
-
-def test_stop_kills_the_call_s_whole_process_group_and_gives_up_its_pipes_after_the_grace(monkeypatch):
-    killed, t = _stuck(monkeypatch, 0.5)
-    o = OneOff()
-    c = o.call()
-    real = _Stuck.__init__
-
-    def init(self, cmd, **kwargs):
-        real(self, cmd, **kwargs)
-        self.on_wait = c.stop                                        # Stop, while it runs
-    monkeypatch.setattr(_Stuck, "__init__", init)
-    with pytest.raises(Interrupted):
-        o._run(["claude", "-p"], "facts", None, c)
-    p = _Stuck.made[0]
-    assert p.kwargs["start_new_session"] is True
-    assert (4242, signal.SIGKILL) in killed
-    assert p.stdout.closed and p.stderr.closed                       # given up, not waited on forever
-    assert p.returncode == -9 and (4242, signal.SIGKILL) in _Stuck.after_exit    # the group, after the leader
-    assert t[0] < oneoff_mod.KILL_GRACE * 4
-
-
-def test_a_call_that_takes_too_long_is_killed_and_fails(monkeypatch):
-    killed, t = _stuck(monkeypatch, 5.0)
-    with pytest.raises(BrainError, match="took longer"):
-        OneOff()._run(["claude", "-p"], "facts", None)
-    assert (4242, signal.SIGKILL) in killed and (4242, signal.SIGKILL) in _Stuck.after_exit
-    assert t[0] < oneoff_mod.TIMEOUT + oneoff_mod.KILL_GRACE * 4 + 20
 
 
 # --- the daemon ---------------------------------------------------------------------------------------

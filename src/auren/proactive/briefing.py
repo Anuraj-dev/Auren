@@ -13,7 +13,7 @@ minutes, so a long time unlocked means someone is there.
 
 What goes in (`facts`): the time and part of the day, the core of what is remembered, loops due today
 (and any overdue), the jobs that finished or failed since the last briefing, and the machine's problems
-(battery low, an update ready, user services that failed). A one-off Haiku call (oneoff.py) writes it;
+(battery low, an update ready, user services that failed). A one-off Haiku call (brain/oneoff.py) writes it;
 if no model answers, it is put together here from the same facts.
 
 The automatic one waits for quiet like anything else (it is queued), for up to STALE; "what's up" is

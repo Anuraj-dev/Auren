@@ -513,7 +513,7 @@ def test_run_stops_once_shutting_down(st, monkeypatch):
 def _claude_says(monkeypatch, code, out, err=""):
     monkeypatch.setattr(oneoff.shutil, "which", lambda name: "/usr/bin/claude")
     sent = []
-    monkeypatch.setattr(oneoff, "_run", lambda cmd, text, timeout: sent.append(cmd) or (code, out, err))
+    monkeypatch.setattr(oneoff, "_run", lambda cmd, text, timeout, call=None: sent.append(cmd) or (code, out, err))
     return sent
 
 
@@ -566,11 +566,11 @@ def test_a_running_call_is_ended_and_after_close_none_starts(tmp_path, how):
     t = threading.Thread(target=call_it)
     t0 = time.monotonic()
     t.start()
-    while not mod._children and time.monotonic() - t0 < 10:
+    while not mod._calls and time.monotonic() - t0 < 10:
         time.sleep(0.01)
     getattr(mod, how)()
     t.join(10)
-    assert not t.is_alive() and time.monotonic() - t0 < 10 and not mod._children
+    assert not t.is_alive() and time.monotonic() - t0 < 10 and not mod._calls
     assert got and got[0] != 0
     if how == "close":
         with pytest.raises(BrainError, match="shutting down"):
@@ -885,7 +885,9 @@ def test_a_wipe_cancels_what_waits_and_runs(tmp_path, monkeypatch, history):
 def test_shutting_down_ends_the_call_and_waits_for_the_round(tmp_path, monkeypatch):
     monkeypatch.setattr(oneoff, "_closed", threading.Event())
     ended = []
-    monkeypatch.setattr(oneoff, "cancel", lambda: ended.append("cancel"))
+    running = oneoff.Call()
+    running.stop = lambda: ended.append("stopped")      # a call running now (extraction's or a briefing's)
+    monkeypatch.setattr(oneoff, "_calls", {running})
     monkeypatch.setattr(extract, "wait", lambda timeout: ended.append(timeout) or True)
 
     async def go():
@@ -893,7 +895,7 @@ def test_shutting_down_ends_the_call_and_waits_for_the_round(tmp_path, monkeypat
         d._extract_timer = types.SimpleNamespace(cancel=lambda: ended.append("timer"))
         await d._shut_extraction()
     asyncio.run(go())
-    assert ended == ["timer", "cancel", 5.0] and oneoff.closed()
+    assert ended == ["timer", "stopped", 5.0] and oneoff.closed()
 
 
 def test_with_memory_off_no_extraction_starts(tmp_path, monkeypatch):
