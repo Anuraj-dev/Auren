@@ -24,3 +24,5 @@
 
 The [voice](decisions/0001-assistant-voice.md), [speech recognition](decisions/0002-speech-to-text.md),
 and [brain](decisions/0003-brain.md) decisions explain the selected providers and runtime tradeoffs.
+The [memory](decisions/0004-memory.md) decision and its [plan](plans/memory.md) describe planned
+memory and proactive features (not built yet).
