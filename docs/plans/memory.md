@@ -23,6 +23,8 @@ Status: agreed, not started. The design and its reasons are in
 - `config.py`: `MEMORY_DIR = STATE_DIR / "memory"`. `settings.py`: the `[memory]` and `[proactive]` keys.
 - `brain/prompt.py`: `system_prompt()` adds the core and the memory rules only when enabled. The rules say:
   search before claiming you don't know, never say secrets aloud, fetch a secret only for the task at hand.
+  (As built: the rules are in the system prompt, the core in a `<memory>` block after the snapshot in each
+  message, since a warm Claude keeps the system prompt it started with.)
 - `tools.py` + `server.py`: `memory_search`, `memory_secret`, `memory_save`, `memory_forget`, `memory_pin`,
   offered only when enabled.
 - `daemon.py`: drop "clear your memory" from `FORGET`. Add `MEMORY_TOGGLE` ("turn off/on your memory") and

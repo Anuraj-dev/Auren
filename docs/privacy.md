@@ -39,7 +39,7 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 |---|---|
 | `~/.config/auren/` | API key file, settings, vocabulary, instructions, routines, and UI preferences |
 | `~/.local/state/auren/history.jsonl` | Transcripts, replies, tool names, timings, and brain used |
-| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt |
+| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), `.tombstones` (salted hashes of every secret value saved, 0600), `.lock`, and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt |
 | `~/.local/state/auren/daemon.log` | Activity, failures, questions, and diagnostic details |
 | `~/.local/state/auren/jobs/` | Shell job output |
 | `~/.local/state/auren/herdr-jobs.json` | Jobs Auren created in herdr |
@@ -54,15 +54,27 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 Memory is on by default on Linux and not available on macOS yet. Auren saves a fact when you ask it to
 ("remember that I use Zen for work") and looks things up when it needs them; it doesn't save anything
 from a conversation on its own yet. `secrets.md` is never indexed, never searched and never put in the
-prompt, past exchanges that mention passwords, keys or tokens are left out of the index, and a search
-result that holds a saved secret's value is dropped. The arguments of memory tools are not written to
-`daemon.log`, and `history.jsonl` records only their names.
+prompt, and a secret is saved exactly as given (spaces, quotes and all). Past exchanges that mention
+passwords, PINs, keys, codes or tokens are left out of the index. Nothing that holds a secret's value,
+whatever its case, is indexed, searched or put in the prompt: not a past exchange, not a fact (copied into
+`core.md`, say) and not a file's name (a project named after a password). That includes the values of
+secrets since forgotten or changed: each value saved is kept as a salted SHA-256 hash in `.tombstones` in
+the memory folder (mode 0600), so the conversation where you said an old password stays out of search. A
+value under six characters (a PIN) is matched only as a whole word. The arguments of memory tools and what
+`memory_secret` returns are not written to `daemon.log`, and `history.jsonl` records only the tools' names.
+
+**Limitation:** what you say and what Auren replies is written as it is, as before memory, to
+`daemon.log` and `history.jsonl`. If you dictate a password ("remember my door code is 739"), it is in
+those two files, even though memory keeps it out of search and the prompt.
 
 - **Off:** say "turn off your memory" (or `auren memory off`, or `memory.enabled = false`). Nothing is read
   or written in the memory folder, and the prompt and tools are what they were without memory. The files
-  stay; "turn your memory back on" uses them again. Either way Claude restarts with a fresh conversation.
-- **Wipe:** say "wipe your memory". Auren asks first, at every approval level, then deletes
-  `~/.local/state/auren/memory/`. It does not delete `history.jsonl`. You can also delete the folder
+  stay; "turn your memory back on" uses them again. Either way Claude restarts with a fresh conversation,
+  after the answer in progress and before anything asked after it. An `auren chat` already open keeps the
+  setting it started with; start it again to pick up the change.
+- **Wipe:** say "wipe your memory". Auren asks first, at every approval level, and only your "yes" as the
+  next thing you say deletes what is in `~/.local/state/auren/memory/`; anything else cancels it. It keeps
+  `.tombstones` (so old secrets stay out of search) and does not delete `history.jsonl`. You can also delete the folder
   yourself, or edit or delete any of its files; the index follows the files.
 
 History and daemon/job logs have **no automatic expiry or rotation**. The panel reads recent history

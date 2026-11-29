@@ -27,8 +27,8 @@
 
 The brain keeps one conversation going, and starts a fresh one by itself past ~80k tokens. Saying just
 "start fresh", "new conversation", "forget everything" (also "forget all that", "reset the conversation")
-or running `auren-ctl forget` starts a fresh one now. ("Clear your memory" used to be one of these; with
-memory it could mean a wipe, so it now goes to the brain, which can ask.) It doesn't go to the
+or running `auren-ctl forget` starts a fresh one now. ("Clear your memory" is one of these only with memory
+off; with memory on it could mean a wipe, so it goes to the brain, which can ask.) It doesn't go to the
 brain: the daemon matches the phrase (`daemon.FORGET`), restarts the Claude process (warm, ~1 s; not in codex mode) and
 clears the Codex backup's recent exchanges. History, routines and settings stay. Tested: a word taught
 before "start fresh" was unknown after it.
@@ -36,23 +36,42 @@ before "start fresh" was unknown after it.
 ## Memory
 
 What Auren remembers about the user (decision [0004](decisions/0004-memory.md)) lives in
-`~/.local/state/auren/memory/` as Markdown: `core.md` (always in the prompt, kept within about 500
+`~/.local/state/auren/memory/` as Markdown: `core.md` (sent with every request, kept within about 500
 tokens, pinned facts first), `prefs.md`, `loops.md`, `people/<name>.md`, `projects/<name>.md` and
 `secrets.md` (mode 0600, never searched or in the prompt). A fact is one list item, with its id and dates
 in an HTML comment at the end of the line. `index.sqlite` is a keyword index (SQLite FTS5, BM25) over the
-files and `history.jsonl`, brought up to date before each search and rebuilt if it is corrupt.
+files and `history.jsonl`, brought up to date before each search and rebuilt if it is corrupt (one that
+is only busy is waited for, then kept). Every change to the files holds `memory/.lock` (`fcntl.flock`),
+so the daemon and `auren ask` can save at once. The core goes in a `<memory>` block after the snapshot in
+each request's message, not in the system prompt: a warm Claude process keeps the prompt it started with,
+and the core changes with every save. The memory rules stay in the system prompt.
 
 The brain gets five tools: `memory_search`, `memory_secret`, `memory_save`, `memory_forget` and
 `memory_pin`. Said on its own, without going to the brain:
 
 - "turn off your memory" / "turn your memory back on" (also "memory off", "switch the memory on"):
-  `memory.enabled` in `config.toml` (`daemon.MEMORY_TOGGLE`). Claude restarts with a fresh conversation,
-  after an answer in progress, since its prompt and tools change. Off, the prompt and the tool list are
-  what they were without memory. `auren memory on|off|status|show|path` does the same from a terminal.
+  `memory.enabled` in `config.toml` (`daemon.MEMORY_TOGGLE`). Said or typed on its own: a question
+  ("memory off?") or a quotation goes to the brain. `daemon.set_memory` does it as one step holding the
+  answer lock: write `config.toml` (if that fails, nothing changes and Auren says so), set the switch,
+  restart Claude and clear the Codex backup. So it waits for an answer in progress, and a request asked
+  after it runs after the whole switch. Off, the prompt and the tool list are what they were without
+  memory. `auren memory on|off` sends the socket command `memory on|off`, which does the same (and writes
+  `config.toml` itself when the daemon isn't running); `auren memory status|show|path` read the files. An
+  `auren chat` already open keeps the setting it started with.
 - "wipe your memory" (also "erase all of your memory", "delete your memory about me"): asks first at
-  every approval level, Full access too, then deletes the memory folder (`daemon.MEMORY_WIPE`).
+  every approval level, Full access too (`daemon.MEMORY_WIPE`). Only a "yes" (`parse_answer`) as the next
+  thing said deletes the memory folder; anything else, including a question about it, cancels the wipe.
+  Nothing about it goes to the brain, which can't approve it. The fresh conversation comes before any
+  request that was waiting.
+- A memory tool holds `memory.LOCK` for its whole work, and turning memory off or wiping it takes the
+  same lock and moves `memory.generation()` on: a tool call that began before (an interrupted answer's)
+  does nothing and says so.
 
-Memory is Linux only for now: on macOS the setting is ignored and it stays off. Settings: `memory.enabled`
+With memory on, "clear your memory" goes to the brain, which asks whether you mean a fresh conversation
+or a wipe; with memory off it is a fresh conversation, as before.
+
+Memory is Linux only for now: on macOS the setting is ignored and it stays off; the phrases and
+`auren memory on|off` say it isn't available, and a reload doesn't restart anything for it. Settings: `memory.enabled`
 (default on) and `memory.extract`, plus `proactive.briefing`, `proactive.interrupts`,
 `proactive.heartbeat`, `proactive.heartbeat_minutes` and `proactive.daily_cap`, which are read by later
 phases and do nothing yet.

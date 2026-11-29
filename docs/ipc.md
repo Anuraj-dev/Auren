@@ -73,6 +73,7 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `ask <text>` | A typed request through the same pipeline |
 | `say <text>` | Speak a sentence |
 | `forget` | Fresh conversation |
+| `memory on\|off` | Turn memory on or off (`memory.enabled`), after the answer in progress: writes `config.toml`, restarts Claude, clears the Codex backup. Replies what Auren would say (`auren memory on\|off` sends it) |
 | `voice on\|off\|toggle` | Spoken replies |
 | `voice-name <name> [sample]` | Voice: `Everly`, `Juniper`, `Hugh` or `Trevor`, any case (says the sample when idle). The same setting as a phone's `voice.set` |
 | `tts speed X volume X pause X` / `tts reset` | Voice tuning |

@@ -63,7 +63,9 @@ uses ~520 MB on an 8 GB laptop.
 The same pattern as the profile: a small summary always goes in, and the rest is looked up.
 
 - **Core** (`core.md`, ≤ 500 tokens) goes with every request: who you are, top preferences, current
-  focus, open loops, and anything pinned.
+  focus, open loops, and anything pinned. *(PR 1: it goes in a `<memory>` block after the snapshot in
+  each request's message, not the system prompt, because a warm Claude process keeps the prompt it
+  started with; the memory rules stay in the system prompt.)*
 - **`memory_search(words)`** returns matching facts and past exchanges. It never returns secrets.
 - **`memory_secret(name)`** returns one secret, and only when the request needs it ("log into the
   router"). Secrets are never in the core and never spoken. Passwords are typed straight into the
