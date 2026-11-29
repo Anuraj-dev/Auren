@@ -83,6 +83,14 @@ def test_the_fixtures_are_caught_only_by_what_they_test(st):
         assert not mentions_secrets(text) and secretive(text)       # only the credential shapes
 
 
+def test_a_secret_named_assignment_with_spaces_is_secretive():
+    for text in ("Sets GITHUB_TOKEN = example in the shell", "api_key =example", "DB_PASSWORD= hunter2",
+                 "GITHUB_TOKEN=abc123"):
+        assert secretive(text), text
+    for text in ("Takes the bus on Fridays", "x = 1 in the tests", "Total = 12 apples"):
+        assert not secretive(text), text
+
+
 # --- check: what the model's operations may do --------------------------------------------------------
 
 def test_an_add_is_checked_and_doubles_in_one_answer_are_dropped(st):
