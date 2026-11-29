@@ -262,14 +262,40 @@ def _unknown(doc: dict, prefix: str = "") -> list[str]:
     return out
 
 
+def memory_on(doc: Any) -> tuple[bool, str | None]:
+    """memory.enabled as the one strict reader has it (the daemon's settings and memory.enabled() alike):
+    not set, on; a TOML true or false, that; anything else (`memory = false`, `enabled = 1`, "true"), off,
+    with what was wrong. `doc` is a parsed config.toml, or None for one that can't be read (off too)."""
+    if doc is None:
+        return False, "config.toml can't be read: memory is off"
+    if "memory" not in doc:
+        return True, None
+    section = doc["memory"]
+    if not isinstance(section, dict):
+        return False, "memory isn't a table: memory is off"
+    if "enabled" not in section:
+        return True, None
+    value = _plain(section["enabled"])
+    if not isinstance(value, bool):
+        return False, f"memory.enabled = {value!r} isn't true or false: memory is off"
+    return value, None
+
+
 def read(text: str) -> tuple[dict, list[str]]:
-    """The settings in a config.toml (defaults for what's missing or wrong) and what was wrong."""
+    """The settings in a config.toml (defaults for what's missing or wrong) and what was wrong. Memory is
+    off when the file can't be read or memory.enabled isn't a TOML true or false (memory_on)."""
     try:
         doc = tomlkit.parse(text).unwrap()
     except tomlkit.exceptions.TOMLKitError as e:
-        return defaults(), [f"config.toml can't be read ({e}): using the defaults"]
+        values = defaults()
+        values["memory.enabled"] = False
+        return values, [f"config.toml can't be read ({e}): using the defaults, with memory off"]
     values, problems = defaults(), []
     for k in KEYS:
+        if k.flat == "memory.enabled":
+            values[k.flat], problem = memory_on(doc)
+            problems += [problem] if problem else []
+            continue
         try:
             raw = _lookup(doc, k.path)
         except KeyError:
@@ -495,7 +521,8 @@ def _update(doc: tomlkit.TOMLDocument, values: dict) -> None:
             if section not in doc:
                 doc.add(section, tomlkit.table())
             target = doc[section]
-        if _plain(target.get(name)) != value:
+        old = _plain(target.get(name))
+        if type(old) is not type(value) or old != value:     # 1 isn't True: it is written as true
             target[name] = _item(value)
 
 

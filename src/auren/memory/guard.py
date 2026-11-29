@@ -8,7 +8,7 @@ A secret now in secrets.md is found in a text three ways:
   only a boundary between them. "entry=739", "739/740" and "sticker=purple-otter-42" hold 739 and
   purple-otter-42, and so does a file's name (people/purple-otter.md holds "Purple Otter");
 - as the words of its file-name form (store.slug: "Café Door" is caf-door), which a person's or project's
-  file named after it has.
+  file named after it has, and of that form cut to 60 characters, as a long name's file is.
 
 Every value saved is kept, as salted SHA-256 hashes, in `memory.tombstones` next to the memory folder (mode
 0600), and stays there when the secret is forgotten or changed, and after a wipe: past conversations that
@@ -30,6 +30,7 @@ TOMBSTONES = ".tombstones"          # memory.tombstones: the memory folder's nam
 _WORD = re.compile(r"[^\W_]+")
 _SLUG = re.compile(r"[a-z0-9]+")
 TRIM = 2                            # characters taken off either end of a piece, at most
+SLUG_MAX = 60                       # a file-name form is cut to this many characters (store.slug)
 
 
 def normal(value: str) -> str:
@@ -47,6 +48,17 @@ def slug_words(text: str) -> tuple[str, ...]:
     return tuple(_SLUG.findall(str(text).lower()))
 
 
+def cut_words(text: str) -> tuple[str, ...]:
+    """The words of a value's file-name form as a file is named: cut to SLUG_MAX characters (a long
+    value's file holds only its first 60)."""
+    return tuple(_SLUG.findall("-".join(slug_words(text))[:SLUG_MAX]))
+
+
+def forms(value: str) -> set[tuple[str, ...]]:
+    """A value as words: its own, its file-name form's, and that form cut as a file name is."""
+    return {w for w in (words(value), slug_words(value), cut_words(value)) if w}
+
+
 def digest(salt: bytes, value: tuple[str, ...] | str) -> str:
     """A value's words (a tuple), or its whole normal form (a str), hashed as the tombstones keep them."""
     text = " ".join(value) if isinstance(value, tuple) else "=" + value
@@ -56,9 +68,8 @@ def digest(salt: bytes, value: tuple[str, ...] | str) -> str:
 def marks(salt: bytes, value: str) -> list[tuple[str, str]]:
     """The tombstone lines for a value: (hash, `n` or `=n`)."""
     out = []
-    for w in {words(value), slug_words(value)}:
-        if w:
-            out.append((digest(salt, w), str(len(w))))
+    for w in forms(value):
+        out.append((digest(salt, w), str(len(w))))
     if flat := normal(value):
         out.append((digest(salt, flat), f"={len(flat.split(' '))}"))
     return out
@@ -76,9 +87,8 @@ class Guard:
         self.exact = sorted({normal(v) for v in values} - {""})
         self.current: dict[int, set[tuple[str, ...]]] = {}
         for v in values:
-            for w in {words(v), slug_words(v)}:
-                if w:
-                    self.current.setdefault(len(w), set()).add(w)
+            for w in forms(v):
+                self.current.setdefault(len(w), set()).add(w)
         self.salt = salt
         self.buried = {n: hashes for n, hashes in (buried or {}).items() if n > 0 and hashes}
         self.raw = {n: hashes for n, hashes in (raw or {}).items() if n > 0 and hashes}

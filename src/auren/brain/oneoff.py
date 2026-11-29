@@ -1,30 +1,37 @@
-"""One-off calls to the brain's models, outside the conversation (decision 0004: extraction, and later the
-briefing and the heartbeat): instructions and one message in, the model's text out.
+"""One-off calls to Claude, outside the conversation (decision 0004: extraction, and later the briefing and
+the heartbeat): instructions and one message in, the model's text out.
 
-    text = once(RULES, message, brain)      # brain: the daemon's Brain (its mode and limit), or None
+    text = once(RULES, message)         # Haiku
 
-Claude first, like the brain: Haiku through a fresh `claude -p` with no tools, no MCP servers and none of the
-user's Claude settings (the judge's way, brain/judge.py). On a usage limit, Codex (`codex exec`, read-only,
-no MCP servers), unless the brain is set to Claude only. In codex mode, or while the brain answers with Codex
-after a limit, Codex straight away. Raises UsageLimit when the one that answers is limited (both, in auto),
-BrainError for anything else (not installed, a timeout, an error).
+A fresh `claude -p` with no tools, no MCP servers and none of the user's Claude settings (the judge's way,
+brain/judge.py). Claude only: no other model is asked, so what is sent goes to one place. Raises UsageLimit
+on a usage limit (a session or weekly limit, a 429), BrainError for anything else (not installed, a timeout,
+an error, shutting down). An error says what kind it was and how long the output was, never what it said:
+a reply or stderr can echo what it was sent.
+
+The child runs in its own process group. Every running one is known here, so the daemon can end them (cancel:
+a wipe; close: shutting down, after which none starts).
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import os
-import secrets
 import shutil
 import signal
 import subprocess
+import threading
 
 from ..config import brain_dir
 from . import LIMIT_WORDS, BrainError, UsageLimit
 
-log = logging.getLogger("auren.oneoff")
 TIMEOUT = 180.0             # seconds for one answer
+LIMITED = (*LIMIT_WORDS, "session limit", "weekly limit", "hit your limit", "429", "too many requests",
+           "rate_limit", "overloaded")
+
+_children: set[subprocess.Popen] = set()
+_lock = threading.Lock()
+_closed = threading.Event()
 
 
 def _end(proc: subprocess.Popen) -> None:
@@ -34,28 +41,55 @@ def _end(proc: subprocess.Popen) -> None:
         pass
     if proc.poll() is None:
         proc.kill()
-    proc.wait()
+
+
+def cancel() -> None:
+    """End the calls running now (their callers get BrainError). Later ones start as usual."""
+    with _lock:
+        running = list(_children)
+    for proc in running:
+        _end(proc)
+
+
+def close() -> None:
+    """Shutting down: end the calls running now, and start none after."""
+    _closed.set()
+    cancel()
+
+
+def closed() -> bool:
+    return _closed.is_set()
 
 
 def _run(cmd: list[str], text: str, timeout: float) -> tuple[int, str, str]:
+    if _closed.is_set():
+        raise BrainError("shutting down")
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, cwd=brain_dir(), start_new_session=True)
     except OSError as e:
-        raise BrainError(f"{cmd[0]} can't start: {e}") from e
+        raise BrainError(f"{cmd[0]} can't start ({type(e).__name__})") from None
+    with _lock:
+        _children.add(proc)
     try:
+        if _closed.is_set():            # close() came while it started
+            _end(proc)
         out, err = proc.communicate(text, timeout=timeout)
-    except subprocess.TimeoutExpired as e:
-        _end(proc)
-        raise BrainError(f"{cmd[0]} took longer than {timeout:.0f}s") from e
+    except subprocess.TimeoutExpired:
+        raise BrainError(f"{cmd[0]} took longer than {timeout:.0f}s") from None
     finally:
         if proc.poll() is None:
             _end(proc)
+        proc.wait()
+        with _lock:
+            _children.discard(proc)
+    if _closed.is_set():
+        raise BrainError("shutting down")
     return proc.returncode, out or "", err or ""
 
 
-def _limited(text: str) -> bool:
-    return any(w in text.lower() for w in LIMIT_WORDS)
+def _limited(*texts: str) -> bool:
+    return any(w in t.lower() for t in texts for w in LIMITED)
 
 
 def claude(system: str, message: str, model: str = "haiku", timeout: float = TIMEOUT) -> str:
@@ -70,53 +104,16 @@ def claude(system: str, message: str, model: str = "haiku", timeout: float = TIM
         ev = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
     except (json.JSONDecodeError, IndexError):
         ev = {}
-    result = str(ev.get("result") or "") if isinstance(ev, dict) else ""
-    if code != 0 or not isinstance(ev, dict) or ev.get("is_error") or not result:
-        why = result or err[-300:] or f"exit {code}"
-        if _limited(why):
-            raise UsageLimit(why[:300])
-        raise BrainError("claude failed: " + why[:300])
+    ev = ev if isinstance(ev, dict) else {}
+    result = ev.get("result") if isinstance(ev.get("result"), str) else ""
+    if code != 0 or ev.get("is_error") or not result:
+        status = str(ev.get("api_error_status") or "")
+        if _limited(result, err, status):
+            raise UsageLimit("Claude's usage limit is reached")
+        raise BrainError(f"claude failed (exit {code}; {len(out)} characters out, {len(err)} on stderr)")
     return result
 
 
-def codex(system: str, message: str, model: str = "gpt-6-luna", effort: str = "low",
-          timeout: float = TIMEOUT) -> str:
-    if shutil.which("codex") is None:
-        raise BrainError("Codex isn't installed (no codex command)")
-    last = brain_dir() / f"codex-once-{os.getpid()}-{secrets.token_hex(4)}.txt"
-    cmd = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-m", model,
-           "-c", f"model_reasoning_effort={effort}", "-c", "project_doc_max_bytes=0", "-c", "mcp_servers={}",
-           "--json", "--output-last-message", str(last), "-"]
-    try:
-        code, out, err = _run(cmd, f"{system}\n\nDo not run any commands. Reply with text only.\n\n{message}",
-                              timeout)
-        text = last.read_text().strip() if last.exists() else ""
-    finally:
-        last.unlink(missing_ok=True)
-    if code != 0 or not text:
-        why = (out[-300:] + err[-300:]).strip() or f"exit {code}"
-        if _limited(why):
-            raise UsageLimit(why[:300])
-        raise BrainError("codex failed: " + why[:300])
-    return text
-
-
 def once(system: str, message: str, brain=None) -> str:
-    """The answer from the brain's models, by its mode (module docstring)."""
-    mode = getattr(brain, "mode", "auto")
-    primary, backup = getattr(brain, "primary", None), getattr(brain, "backup", None)
-    model = getattr(primary, "model", "haiku")
-    to_codex = {"model": getattr(backup, "model", "gpt-6-luna"), "effort": getattr(backup, "effort", "low")}
-    if mode == "codex" or (mode == "auto" and getattr(brain, "using_backup", False)):
-        return codex(system, message, **to_codex)
-    try:
-        return claude(system, message, model=model)
-    except UsageLimit as e:
-        if mode == "claude":
-            raise
-        log.info("one-off call: Claude is limited (%s), asking Codex", str(e)[:120])
-    except BrainError as e:
-        if mode == "claude" or shutil.which("claude") is not None:
-            raise
-        log.info("one-off call: %s, asking Codex", e)       # only Codex is installed
-    return codex(system, message, **to_codex)
+    """Haiku's answer (module docstring), whatever the brain's mode: `brain` is kept for callers."""
+    return claude(system, message)

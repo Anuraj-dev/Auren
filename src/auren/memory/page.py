@@ -2,8 +2,9 @@
 the master switch and the toggles (status), the recent automatic saves (recent, delete), the core (core,
 pin, unpin), and the folder (folder, open).
 
-Every listing leaves out secrets and any fact that holds a secret's value. With memory off, only `status`
-and `folder` answer (from config.toml alone): the memory folder is neither read nor made. A change holds
+Every listing leaves out secrets and any fact that holds or speaks of one (index.secretive). With memory
+off, only `status` and `folder` answer (from config.toml alone): the memory folder is neither read nor made,
+and memory turned off while one waits for the files' lock gets nothing (it looks again once it holds it). A change holds
 memory.LOCK and the files' lock alone, as a memory tool does, so it can't land after memory was turned off
 or wiped by another process.
 """
@@ -16,7 +17,8 @@ import subprocess
 
 from .. import config, memory
 from . import age, core
-from .store import Fact, Store, reading, writing
+from .index import secretive
+from .store import Fact, Store, named, reading, writing
 
 TOGGLES = ("memory.extract", "proactive.briefing", "proactive.interrupts", "proactive.heartbeat")
 RECENT = 20
@@ -48,6 +50,8 @@ def status(settings: dict) -> dict:
         store = memory.open_store()
         if store.root.is_dir():
             with reading(store.root):
+                if not memory.enabled():
+                    return {**out, "enabled": False}
                 facts = store.facts()
                 out.update(facts=len(facts), secrets=len(store.facts(["secrets.md"])),
                            auto=sum(1 for f in facts if "auto" in f.fields))
@@ -62,8 +66,10 @@ def recent(limit: int = RECENT) -> list[dict]:
     if not store.root.is_dir():
         return []
     with reading(store.root):
+        if not memory.enabled():
+            raise Refused("memory is off")
         guard = store.guard()
-        facts = [f for f in store.facts() if "auto" in f.fields and not guard.holds(f.text)]
+        facts = [f for f in store.facts() if "auto" in f.fields and not secretive(f.text, named(f.file), guard=guard)]
     facts.sort(key=lambda f: (f.fields.get("auto", ""), f.fields.get("saved", "")), reverse=True)
     return [_row(f, auto=f.fields.get("auto", "")) for f in facts[:max(1, limit)]]
 
@@ -77,8 +83,10 @@ def core_facts() -> list[dict]:
     picked = core.picked(store) or []
     shown = {f.key for f in picked}
     with reading(store.root):
+        if not memory.enabled():
+            raise Refused("memory is off")
         guard = store.guard()
-        facts = [f for f in store.facts(["core.md"]) if not guard.holds(f.text)]
+        facts = [f for f in store.facts(["core.md"]) if not secretive(f.text, guard=guard)]
     facts.sort(key=lambda f: not f.pinned)
     return [_row(f, in_prompt=f.key in shown, aged=age.stale(f)) for f in facts]
 
@@ -115,7 +123,8 @@ def delete(fid: str) -> str:
 
 
 def open_folder() -> str:
-    """Open the memory folder in the file manager; nothing is made if it isn't there yet."""
+    """Open the memory folder in the file manager, with memory on; nothing is made if it isn't there yet."""
+    _on()
     if not memory.ROOT.is_dir():
         raise Refused("nothing is saved yet: the memory folder isn't there")
     opener = shutil.which("xdg-open")
