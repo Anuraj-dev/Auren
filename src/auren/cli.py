@@ -40,11 +40,21 @@ def _short(value, n: int = 160) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
+def _call_shown(name: str, args) -> str:
+    """A tool call's arguments as the chat shows them: a secret's never (memory_secret's name, or what
+    memory_save keeps in secrets)."""
+    name = str(name)
+    if name.endswith("memory_secret") or (name.endswith("memory_save") and isinstance(args, dict)
+                                          and str(args.get("where", "")).strip().lower() == "secrets"):
+        return "(a secret: not shown)"
+    return _short(args, 120)
+
+
 def handle(brain, text: str, replied=lambda text: None) -> None:
     try:
         for ev in brain.ask(text):
             if ev[0] == "tool":
-                print(f"{DIM}  → {ev[1]}({_short(ev[2], 120)}){END}")
+                print(f"{DIM}  → {ev[1]}({_call_shown(ev[1], ev[2] if len(ev) > 2 else {})}){END}")
             elif ev[0] == "result":
                 shown = "(a secret: not shown)" if str(ev[1]).endswith("memory_secret") else _short(ev[2])
                 print(f"{DIM}    ← {shown}{END}")
@@ -61,6 +71,21 @@ def handle(brain, text: str, replied=lambda text: None) -> None:
         print(f"{RED}usage limit reached on the backup brain too ({e}).{END}")
     except BrainError as e:
         print(f"{RED}brain error: {e}{END}")
+
+
+def _follow_memory(brain, seen: tuple[bool, int]) -> tuple[bool, int]:
+    """Memory was turned on or off, or wiped, since the brain started (by the daemon, or `auren memory`):
+    it starts again, as the daemon's does, since its prompt and tools are fixed when it starts."""
+    from . import memory
+    now = memory.state()
+    if now != seen:
+        if hasattr(brain, "forget"):
+            brain.forget()
+        else:                               # the backup brain alone (--backup) starts fresh each request
+            brain.history.clear()
+        what = f"memory {'on' if now[0] else 'off'}" if now[0] != seen[0] else "memory changed"
+        print(f"{DIM}  ({what}: a fresh conversation){END}")
+    return now
 
 
 def _permissions() -> int:
@@ -253,13 +278,13 @@ def main() -> None:
     s = load()
     runtime.set_level(s["safety"])
     from . import memory
-    memory.set_enabled(s["memory.enabled"])         # as it is now: `auren memory on|off` later is for the daemon
     if a.backup:
         brain = CodexBrain(runtime, session, model=s["brain.codex_model"], effort=s["brain.codex_effort"])
     else:
         brain = Brain(runtime, session, mode=s["brain"], effort=a.effort or s["effort"],
                       claude_model=a.model or s["brain.claude_model"], codex_model=s["brain.codex_model"],
                       codex_effort=s["brain.codex_effort"], think=not a.no_think)
+    seen = memory.state()                           # what the brain starts with: memory on or off
     try:
         if a.cmd == "ask":
             runtime.new_turn(session, said=" ".join(a.text))
@@ -272,6 +297,7 @@ def main() -> None:
                 except EOFError:
                     break
                 if text:
+                    seen = _follow_memory(brain, seen)
                     runtime.new_turn(session, said=text)
                     handle(brain, text, lambda t: runtime.replied(session, t))
     finally:

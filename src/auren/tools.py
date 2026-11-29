@@ -93,6 +93,7 @@ class Session:
     typed: Typed | None = None      # the message the brain last typed (Auto), which a Send click sends
     keyed: dict[str, Keyed] = field(default_factory=dict)     # by window: what the brain typed there and hasn't sent
     waiting: dict[str, int] = field(default_factory=dict)     # by window: the turn the user was asked about it in
+    memory_gen: int | None = None   # memory.generation() when this turn began: its memory tools need the same
 
 
 @dataclass
@@ -138,7 +139,7 @@ class _Call:
     session: str
     lock: Any = None                        # the tool's lock, which its confirmation will hold too
     asked: bool = False                     # the tool asked for confirmation instead of acting
-    memory_gen: int = 0                     # memory.generation() when the call came in
+    memory_gen: int = 0                     # memory.generation() when its turn began (or the call came in)
 
 
 _call: contextvars.ContextVar[_Call] = contextvars.ContextVar("auren_tool_call")
@@ -164,8 +165,10 @@ class Runtime:
         (level "task") stops covering anything; same_task: this continues that task (an answer to its
         question, or the brain going on after one), so what it covered and what already ran still count.
         said: what the user said, which the judge reads (empty for text the user didn't say)."""
+        from . import memory
         s = self._session(sid)
         s.turn, s.cancelled = s.turn + 1, False
+        s.memory_gen = memory.generation()
         if said.strip():
             self._heard(s, "user", said)
             s.spoke = s.turn
@@ -284,7 +287,7 @@ class Runtime:
         if name in hidden_tools():
             return [f"error: {name} isn't available on this machine (see auren doctor)"]
         from . import memory
-        c = _Call(self, sid, t.lock, memory_gen=memory.generation())
+        c = _Call(self, sid, t.lock, memory_gen=memory.generation() if s.memory_gen is None else s.memory_gen)
         token = _call.set(c)
         try:
             with t.lock or contextlib.nullcontext():
@@ -292,11 +295,12 @@ class Runtime:
         except TypeError as e:
             out = f"error: wrong arguments for {name}: {e}"
         except Exception as e:  # noqa: BLE001 - report, never crash the runtime
-            if t.sensitive:                 # the traceback's locals and message can hold the result
+            if t.sensitive:                 # the traceback and the message can hold the result, a path, a value
                 log.error("tool %s failed: %s", name, type(e).__name__)
+                out = f"error: unexpected {type(e).__name__}"
             else:
                 log.exception("tool %s failed", name)
-            out = f"error: unexpected {type(e).__name__}: {e}"
+                out = f"error: unexpected {type(e).__name__}: {e}"
         finally:
             _call.reset(token)
         first = out[0] if isinstance(out, list) and out else out
@@ -1421,12 +1425,16 @@ def confirm_action(token: str) -> str:
 # --- memory (memory/, decision 0004): offered only while memory is on --------------------------------
 
 def _memory(run: Callable[[], str]) -> str:
-    """Run a memory tool holding memory.LOCK, which turning memory off and wiping it hold too: a call that
-    was waiting for it when memory went off, or was wiped, does nothing."""
+    """Run a memory tool holding memory.LOCK and the files' lock alone, which turning memory off and wiping it
+    hold too (in any process): a call that was waiting for them when memory went off, or was wiped, or that
+    began in a turn from before, does nothing. Memory off: nothing is opened or made."""
     import sqlite3
 
     from . import memory
-    with memory.LOCK:
+    from .memory.store import writing
+    if not memory.enabled():
+        return memory.OFF
+    with memory.LOCK, writing(memory.ROOT):
         if not memory.enabled():
             return memory.OFF
         c = _call.get(None)
@@ -1481,7 +1489,7 @@ def memory_secret(name: str) -> str:
     return _memory(run)
 
 
-@tool()
+@tool(sensitive=True)
 def memory_save(text: str, where: str = "core", name: str = "") -> str:
     """Remember something about the user, when they ask you to ("remember that ..."). where: "core" (who
     they are, how they like things done, their current focus: always in your mind), "prefs" (other
@@ -1490,12 +1498,18 @@ def memory_save(text: str, where: str = "core", name: str = "") -> str:
     fact in the third person ("Prefers Zen for work")."""
     def run() -> str:
         from . import memory
-        f = memory.open_store().save(text, where, name)
-        return f"saved a secret called {f.name!r}" if f.secret else f"saved [{f.id}] in {f.file.removesuffix('.md')}"
+        from .memory.store import named
+        st = memory.open_store()
+        f = st.save(text, where, name)
+        if f.secret:
+            return "saved the secret" if st.guard().holds(f.name) else f"saved a secret called {f.name!r}"
+        if st.guard().holds(named(f.file)):     # a name made of a secret's value isn't said back
+            return "saved"
+        return f"saved [{f.id}] in {f.file.removesuffix('.md')}"
     return _memory(run)
 
 
-@tool()
+@tool(sensitive=True)
 def memory_forget(what: str) -> str:
     """Forget a saved fact or secret, when the user asks: an id from memory_search ("3f9a2c"), or words
     that are in it (a secret: its name). If several match, it lists them: call again with the id."""
@@ -1514,7 +1528,7 @@ def memory_forget(what: str) -> str:
     return _memory(run)
 
 
-@tool()
+@tool(sensitive=True)
 def memory_pin(what: str, pinned: bool = True) -> str:
     """Keep a fact always in mind ("always remember ..."): an id from memory_search, or the fact itself,
     which is saved if it isn't yet. pinned=False unpins it (it stays saved)."""

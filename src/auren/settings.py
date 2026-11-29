@@ -529,8 +529,8 @@ def set_value(path: str, raw: str) -> Any:
 def _tell_daemon() -> str:
     from .ctl import send
 
-    try:
-        return send("reload", timeout=5)
+    try:                    # memory turned on or off is switched before the daemon answers (after its answer)
+        return send("reload", timeout=120)
     except OSError:
         return ""
 

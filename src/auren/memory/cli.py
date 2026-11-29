@@ -2,7 +2,7 @@
 
   auren memory status     # on or off, how many files, the core's size
   auren memory on | off   # memory.enabled in config.toml: the daemon switches, after the answer in progress
-                          # (Claude starts again); an `auren chat` already open keeps what it started with
+                          # (Claude starts again); an open `auren chat` starts again before its next answer
   auren memory show       # core.md as it is
   auren memory path       # the memory folder
 """
@@ -44,11 +44,10 @@ def main(args: list[str]) -> int:
 
 
 def _switch(cmd: str) -> int:
-    """The daemon does it, as one step (daemon.set_memory); without a daemon, config.toml is changed for
-    when it starts."""
+    """The daemon does it, as one step (daemon.set_memory); without a daemon, here (memory.switch): for when
+    it starts, and for an open `auren chat`, which follows it."""
     from .. import config, memory
     from ..ctl import send
-    from ..settings import set_value
     if config.MAC:
         print(memory.UNAVAILABLE, file=sys.stderr)
         return 1
@@ -62,10 +61,9 @@ def _switch(cmd: str) -> int:
     if reply and not reply.startswith("unknown command"):
         print(reply)
         return 1 if reply.startswith("I couldn't") else 0
-    try:
-        set_value("memory.enabled", "true" if cmd == "on" else "false")
-    except ValueError as e:
-        print(e, file=sys.stderr)
+    from ..settings import CONFIG_FILE
+    if not memory.switch(cmd == "on"):
+        print(f"{CONFIG_FILE} has a mistake in it: fix it first (auren config edit)", file=sys.stderr)
         return 1
     print(f"memory {cmd} (used when Auren starts)")
     return 0

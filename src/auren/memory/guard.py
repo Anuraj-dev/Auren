@@ -1,104 +1,72 @@
 """What is never shown, indexed or put in a prompt: the values of the saved secrets, and of every secret
 ever saved.
 
-The values in secrets.md are matched as they are. Every value saved is also kept, as a salted SHA-256 hash,
-in .tombstones in the memory folder (mode 0600), and stays there when the secret is forgotten or changed:
-past conversations that held an old password stay out of search. The file is one line per value,
-`<hash> <number of words>`, after a first line `salt <hex>`. A text holds a buried value when a run of that
-many of its words, with or without the punctuation around it, hashes the same.
+A value and a text are compared as words: runs of letters and digits, case ignored, and anything else
+(spaces, punctuation, `=`, `/`, `-`) only a boundary between them. A text holds a value when a run of its
+words is the value's words: "entry=739", "739/740" and "sticker=purple-otter-42" hold 739 and
+purple-otter-42, and so does a file's name (people/purple-otter.md holds "Purple Otter"). A value now in
+secrets.md of at least LONG characters is also found anywhere in a text as it is, inside a longer word too.
 
-A value of at least LONG characters is found anywhere in a text; a shorter one ("739") only as a whole
-word, so that it doesn't match by chance inside other words or numbers. A file's name is checked against
-the values as a file name is made from them (store.slug: "Purple Otter" is people/purple-otter.md), and
-that form is buried too.
+Every value saved is kept, as a salted SHA-256 hash of its words, in `memory.tombstones` next to the memory
+folder (mode 0600), and stays there when the secret is forgotten or changed, and after a wipe: past
+conversations that held an old password stay out of search. The file is a first line `salt <hex>`, then
+one line per value, `<hash> <number of words>`; each run of that many words of a text is hashed and
+looked for. A value with no letter or digit in it can't be kept that way: only its current form is
+matched, as it is.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-import string
-from pathlib import PurePosixPath
 
 LONG = 6
-TOMBSTONES = ".tombstones"
-_EDGE = set(string.punctuation + "“”‘’«»")
-_MAX_EDGE = 3           # punctuation characters tried off each end of a word ("hunter2!." said at the end)
+TOMBSTONES = ".tombstones"          # memory.tombstones: the memory folder's name with this after it
+_WORD = re.compile(r"[^\W_]+")
 
 
 def normal(value: str) -> str:
-    """How values and texts are compared: spaces collapsed, and case ignored ("Hunter22" said for hunter22)."""
+    """A text as its exact form is compared: spaces collapsed, and case ignored."""
     return " ".join(str(value).split()).casefold()
 
 
-def digest(salt: bytes, value: str) -> str:
-    return hashlib.sha256(salt + normal(value).encode()).hexdigest()
+def words(text: str) -> tuple[str, ...]:
+    """A value or a text as words: the runs of letters and digits, case ignored."""
+    return tuple(_WORD.findall(str(text).casefold()))
 
 
-def name_form(value: str) -> str:
-    """A value as a file name made from it would hold it (store.slug, without its length limit)."""
-    return re.sub(r"[^a-z0-9]+", "-", str(value).lower()).strip("-")
-
-
-def _variants(chunk: str):
-    lead = 0
-    while lead < min(_MAX_EDGE, len(chunk)) and chunk[lead] in _EDGE:
-        lead += 1
-    trail = 0
-    while trail < min(_MAX_EDGE, len(chunk) - lead) and chunk[-1 - trail] in _EDGE:
-        trail += 1
-    for a in range(lead + 1):
-        for b in range(trail + 1):
-            v = chunk[a:len(chunk) - b]
-            if v:
-                yield v
+def digest(salt: bytes, value: tuple[str, ...]) -> str:
+    """A value's words, hashed as the tombstones keep them."""
+    return hashlib.sha256(salt + " ".join(value).encode()).hexdigest()
 
 
 class Guard:
     def __init__(self, values: list[str] = (), salt: bytes = b"", buried: dict[int, set[str]] | None = None):
-        self.values = sorted({normal(v) for v in values if normal(v)})
-        self.long = [v for v in self.values if len(v) >= LONG]
-        self.short: dict[int, set[str]] = {}
-        for v in self.values:
-            if len(v) < LONG:
-                self.short.setdefault(len(v.split()), set()).add(v)
-        self.names = {name_form(v) for v in self.values} - {""}
+        exact = {normal(v) for v in values} - {""}
+        self.long = sorted(v for v in exact if len(v) >= LONG)
+        self.current: dict[int, set[tuple[str, ...]]] = {}
+        for v in values:
+            if w := words(v):
+                self.current.setdefault(len(w), set()).add(w)
         self.salt = salt
-        self.buried = buried or {}
+        self.buried = {n: hashes for n, hashes in (buried or {}).items() if n > 0 and hashes}
 
     def __bool__(self) -> bool:
-        return bool(self.values or self.buried)
+        return bool(self.long or self.current or self.buried)
 
     def holds(self, *texts: str) -> bool:
-        """Does any of these texts hold a secret's value?"""
+        """Does any of these texts (a fact, an exchange, a file's name) hold a secret's value?"""
         return any(self._holds(t) for t in texts if t)
-
-    def holds_fact(self, text: str, file: str) -> bool:
-        """Does a fact hold a secret's value, in its text or in its file's name (a person's, a project's)?"""
-        return self.holds(text) or self.holds_file(file)
-
-    def holds_file(self, file: str) -> bool:
-        stem = PurePosixPath(file).stem
-        if any(len(n) >= LONG and n in stem for n in self.names):
-            return True
-        parts = [p for p in stem.split("-") if p]
-        one = self.buried.get(1, ())
-        for i in range(len(parts)):
-            for j in range(i + 1, len(parts) + 1):
-                chunk = "-".join(parts[i:j])
-                if chunk in self.names or (one and digest(self.salt, chunk) in one):
-                    return True
-        return False
 
     def _holds(self, text: str) -> bool:
         flat = normal(text)
         if any(v in flat for v in self.long):
             return True
-        words = flat.split()
-        for n in set(self.short) | set(self.buried):
-            short, buried = self.short.get(n, ()), self.buried.get(n, ())
-            for i in range(len(words) - n + 1):
-                for v in _variants(" ".join(words[i:i + n])):
-                    if v in short or (buried and digest(self.salt, v) in buried):
-                        return True
+        have = words(text)
+        for n in set(self.current) | set(self.buried):
+            current, buried = self.current.get(n, ()), self.buried.get(n, ())
+            for i in range(len(have) - n + 1):
+                run = have[i:i + n]
+                if run in current or (buried and digest(self.salt, run) in buried):
+                    return True
         return False
