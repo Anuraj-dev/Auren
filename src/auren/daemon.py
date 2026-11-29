@@ -54,7 +54,6 @@ from .brain import Brain, BrainError, Interrupted
 from .config import LOCK, MAC, RUNTIME_DIR, SOCKET, STATE_DIR, STATE_FILE, TOOLS_SOCKET
 from .ears import Listening, vocabulary
 from .live import Level, describe, notice_kind
-from .proactive.state import path as proactive_record
 from .profile import Profile
 from .safety import LEVELS, TOKEN_TTL, parse_answer
 from .settings import BY_FLAT as SETTING_KEYS
@@ -144,6 +143,35 @@ def _once(fn):
     return call
 
 
+def _in_use(lock: asyncio.Lock) -> bool:
+    """Held, or about to be by a request already waiting for it."""
+    return lock.locked() or any(not w.cancelled() for w in (getattr(lock, "_waiters", None) or ()))
+
+
+def _claude_change(effort: str | None, model: str | None) -> str:
+    return " and ".join(x for x in (effort and f"{effort} effort", model and f"model {model}") if x)
+
+
+class Busy(asyncio.Lock):
+    """One request at a time (Daemon.busy). What was left for between answers (a reload or a memory switch
+    that came over the socket while an answer held it) is done as soon as it is taken next, before whatever
+    took it: no request waiting for it is answered first, and the answer that asked for it (`auren config
+    set` run by the brain) never waits for itself."""
+
+    def __init__(self, between=None):
+        super().__init__()
+        self.between = between
+
+    async def __aenter__(self):
+        await self.acquire()
+        if self.between is not None:
+            try:
+                await self.between()
+            except BaseException:
+                self.release()
+                raise
+
+
 class Daemon:
     _open: tuple[Turn, ...] = ()          # admitted turns, oldest first: while one is open, anyone else gets "busy"
     _hearing: Turn | None = None          # the turn the current listen belongs to
@@ -154,6 +182,9 @@ class Daemon:
     _phone_lock: asyncio.Lock | None = None
     _request = ""                       # what the user asked, when Auren answered with questions (not told to the brain again)
     _wipe_pending: float | None = None  # when "wipe your memory?" was asked (monotonic): only the next message answers it
+    _memory_seen: tuple[bool, int] | None = None   # memory.state() the brain was started with (None: not looked yet)
+    _reload_later = False                 # a reload left for between answers (Busy)
+    _memory_applied: bool | None = None   # memory.enabled() as last applied: switched to, or moved on by a reload
     _handover_until: float | None = None  # the end of Codex's turn that a state refresh is set for
     _earlier: tuple[str, ...] = ()       # what happened to answers the brain wasn't told of yet (told with the next message)
     _sent_by_itself = float("-inf")       # when a listen last ended without the key (quiet), time.monotonic()
@@ -175,9 +206,11 @@ class Daemon:
 
     def __init__(self, speak: bool = True):
         self.settings = load_settings()
-        memory.set_enabled(self.settings["memory.enabled"])     # changed only by set_memory from now on
+        self._memory_seen = memory.state()          # config.toml decides, in every process (memory/__init__)
+        self._memory_applied = memory.enabled()
         self.profile = Profile()
         self.tools = Runtime(TOOLS_SOCKET)           # serving from serve() on
+        self.tools.set_memory(SESSION, self._memory_seen)      # its brain's prompt and tools go by it
         s = self.settings
         self.tools.level = s["safety"]
         self.brain = Brain(self.tools, SESSION, mode=s["brain"], effort=s["effort"], claude_model=s["brain.claude_model"],
@@ -188,7 +221,8 @@ class Daemon:
         self.vocab = vocabulary(self.profile)
         self.listening: Listening | None = None
         self.state, self.detail = "starting", ""
-        self.busy = asyncio.Lock()
+        self.busy = Busy(self._between)
+        self._waiting_for_busy: set[asyncio.Task] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.level = Level()
 
@@ -484,11 +518,19 @@ class Daemon:
                                "voice": self.voice_on, "safety": self.tools.level,
                                "proactivePaused": self._proactive_paused})
         if cmd == "reload":
-            return self._reload()
+            return await self._reload()
         if cmd == "memory":                     # auren memory on|off: answered once it's done
             want = {"on": True, "off": False}.get(arg.strip())
             if want is None:
                 return "usage: memory on|off"
+            if not MAC and _in_use(self.busy):   # the answer in progress may be the one that ran it
+                # Written now, as `config set` writes it: the last write wins. Only applying it (the
+                # generation, Claude started again) waits, for the reload between answers.
+                if not await asyncio.to_thread(save_settings, {"memory.enabled": want}):
+                    return (f"I couldn't turn my memory {'on' if want else 'off'}: my settings file has a "
+                            "mistake in it (auren config edit).")
+                self._do_later()
+                return f"Memory turns {'on' if want else 'off'} after the current answer."
             return await self.set_memory(want, say=False)
         if cmd == "permissions" and MAC:          # macOS asks this process, the one that needs them
             return await self._permissions(arg.strip())
@@ -561,15 +603,62 @@ class Daemon:
         self.settings.update(changes)
         save_settings(changes)
 
-    def _reload(self) -> str:
+    LATER = "Auren picks it up after the current answer"
+
+    async def _reload(self) -> str:
         """Apply config.toml and the vocabulary as they are now (after `auren config set`, `auren vocab add`
-        or an edit). New words are used from the next press."""
+        or an edit). New words are used from the next press. The settings are read and applied holding the
+        lock: at once if no answer is going, or else as soon as it ends, before any request waiting for it
+        (Busy), and this says so without waiting (the answer may be the one that asked for it). Two reloads
+        are applied one after the other, each with the file as it is then."""
         vocab = vocabulary(self.profile)
         vocab_changed, self.vocab = vocab != self.vocab, vocab
+        if _in_use(self.busy):
+            self._do_later()
+            return self.LATER
+        async with self.busy:
+            reply = await self._apply_settings()
+        return "Auren picked up the new words" if vocab_changed and reply == "no changes" else reply
+
+    def _do_later(self) -> None:
+        """Leave a reload for when the answer in progress ends (Busy.between): config.toml as it is then,
+        everything in it (memory.enabled, Claude's model and effort...). Something takes the lock then, so it
+        is done even if no request is waiting."""
+        self._reload_later = True
+
+        async def take():
+            async with self.busy:
+                pass
+        task = asyncio.create_task(take())
+        self._waiting_for_busy.add(task)
+        task.add_done_callback(self._waiting_for_busy.discard)
+
+    async def _between(self) -> None:
+        """The reload left for between answers (the lock was just taken), all of it applied here: whatever
+        took the lock goes by it."""
+        if not self._reload_later:
+            return
+        self._reload_later = False
+        try:
+            reply = await self._apply_settings()
+        except Exception as e:  # noqa: BLE001 - the request that took the lock still goes on
+            log.error("reload left for after the answer failed: %s", type(e).__name__)
+            return
+        if reply.startswith("error"):
+            log.warning("reload after the answer: %s", reply)
+
+    async def _apply_settings(self) -> str:
+        """The reload itself (the lock is held): config.toml as it is now, all of it applied before the lock
+        goes to anyone else (Claude's model or effort too). Nothing is written back to it. memory.enabled
+        otherwise than last applied (by hand, `auren config set`, `auren memory` during an answer) is a
+        switch: the generation moves on, for every process, and Claude starts again. One that failed
+        (memory.gen couldn't be written) is tried again by the next reload."""
         new = load_settings()
         changed = [k for k in new if new[k] != self.settings.get(k)]
-        if not changed:
-            return "Auren picked up the new words" if vocab_changed else "no changes"
+        on = memory.enabled()
+        switch = not MAC and on != self._memory_applied        # macOS: memory is off whatever it says
+        if not changed and not switch:
+            return "no changes"
         old, self.settings = self.settings, new
         if MAC and (new["keys.talk"], new["keys.talk_fresh"]) != (old["keys.talk"], old["keys.talk_fresh"]):
             self._listen_for_keys()
@@ -587,23 +676,50 @@ class Daemon:
                 self.voice.stop()
         self.brain.mode = new["brain"]
         self.brain.set_codex(new["brain.codex_model"], new["brain.codex_effort"])
-        claude = {}
-        if new["effort"] != old["effort"]:
-            claude["effort"] = new["effort"]
-        if new["brain.claude_model"] != old["brain.claude_model"]:
-            claude["model"] = new["brain.claude_model"]
-        if claude:
-            asyncio.create_task(self._set_claude(**claude))
-        elif new["brain"] != old["brain"]:
-            asyncio.create_task(self._warm())
-        if new["memory.enabled"] != old["memory.enabled"] and not MAC:     # macOS: memory is off whatever it says
-            asyncio.create_task(self.set_memory(new["memory.enabled"], say=False, write=False))
         if any(new.get(k) != old.get(k) for k in PHONE_KEYS):
             asyncio.create_task(self._restart_phone())
         if any(k.startswith("proactive.") for k in changed):
             self._sync_proactive()
         self._refresh_state()
-        return "Auren picked it up"
+        effort = new["effort"] if new["effort"] != old["effort"] else None
+        model = new["brain.claude_model"] if new["brain.claude_model"] != old["brain.claude_model"] else None
+        reply, shown = "Auren picked it up", False
+        if switch:
+            shown = self._busy_state(f"Turning memory {'on' if on else 'off'}…")
+            try:
+                await asyncio.to_thread(memory.changed)
+            except OSError as e:            # not applied: the next reload tries again
+                log.warning("memory.gen can't be written: %s", type(e).__name__)
+                reply = f"error: memory couldn't be switched ({type(e).__name__}); Claude started again"
+            else:
+                self._memory_applied = on
+            self._sync_proactive()                 # the loop follows memory, switched or not
+        if effort or model:
+            what = _claude_change(effort, model)
+            shown = self._busy_state(f"Switching to {what}…") or shown
+            self._fresh()
+            await self._restart_brain(self.brain.set_claude, effort, model)
+            log.info("claude: %s (fresh conversation)", what)
+            self._history({"at": time.time(), "source": "forget", "transcript": "", "reply": f"({what})",
+                           "tools": [], "brain": self._brain_name()})
+        if switch:
+            # After set_claude: the brain started again is the one with the new model and effort.
+            await self._start_over("memory switched in config.toml, fresh conversation")
+        elif not (effort or model) and new["brain"] != old["brain"]:
+            try:
+                await asyncio.to_thread(self.brain.warm)
+            except Exception as e:  # noqa: BLE001 - retried on the next request
+                log.error("brain didn't start: %s", e)
+        if shown and not self.listening:
+            self.idle()                     # what takes the lock next sets its own state
+        return reply
+
+    def _busy_state(self, detail: str) -> bool:
+        """'thinking' while settings are applied, unless a listen is showing (it keeps its state)."""
+        if self.listening:
+            return False
+        self.set_state("thinking", detail)
+        return True
 
     def set_voice_name(self, name: str) -> str:
         """Pick the voice (`auren-ctl voice-name`, the bar, a phone's voice.set): one setting, which the phone
@@ -738,7 +854,7 @@ class Daemon:
                     self._show("Press Super+A to send", "listening", 3000)
 
     async def _set_claude(self, effort: str | None = None, model: str | None = None) -> None:
-        what = " and ".join(x for x in (effort and f"{effort} effort", model and f"model {model}") if x)
+        what = _claude_change(effort, model)
         async with self.busy:              # after the current answer, if there is one
             if not self.listening:         # under a listen, it keeps the listen's state (see forget)
                 self.set_state("thinking", f"Switching to {what}…")
@@ -778,67 +894,107 @@ class Daemon:
         async with self.busy:
             await self._start_over()
 
-    async def _start_over(self, why: str = "fresh conversation") -> None:
-        """A fresh conversation, Claude started again (the lock is held): after a change to what it's told."""
+    async def _start_over(self, why: str = "fresh conversation", state: tuple[bool, int] | None = None) -> None:
+        """A fresh conversation, Claude started again (the lock is held): after a change to what it's told.
+        state: the memory state it starts with (memory.state(), read now if not given)."""
         self._fresh()
+        self._memory_seen = state or await asyncio.to_thread(memory.state)     # what the new one starts with
+        self.tools.set_memory(SESSION, self._memory_seen)
         await self._restart_brain(self.brain.forget)
         log.info(why)
         self._history({"at": time.time(), "source": "forget", "transcript": "", "reply": f"({why})",
                        "tools": [], "brain": self._brain_name()})
 
-    async def set_memory(self, on: bool, turn: Turn | None = None, say: bool = True, write: bool = True) -> str:
-        """Turn memory on or off ("turn off your memory", auren memory off), as one step holding the lock, so
-        a request waiting for it is answered after the whole switch: config.toml is changed (unless `write`
-        is False: it already was, see _reload), then the setting, and Claude starts again, since its prompt
-        and tools change. The files are kept. If config.toml can't be saved, nothing changes."""
+    def _memory_stale(self, now: tuple[bool, int]) -> bool:
+        """Was the brain started with memory otherwise (on or off, or before a wipe while on)?"""
+        seen = self._memory_seen
+        return seen is not None and (seen[0] != now[0] or (now[0] and seen[1] != now[1]))
+
+    async def _follow_memory(self) -> bool:
+        """Memory turned on or off, or wiped, by another process (`auren memory` with no daemon, an edit and
+        no reload): Claude starts again before it answers (the lock is held). The state is read once: the
+        request's brain, its core and its memory tools all go by it. True if Claude started again."""
+        now = await asyncio.to_thread(memory.state)
+        again = self._memory_seen is not None and self._memory_stale(now)
+        if again:
+            await self._start_over(f"memory {'on' if now[0] else 'off'} or wiped elsewhere, fresh conversation",
+                                   state=now)
+        self._memory_seen = now
+        self.tools.set_memory(SESSION, now)
+        return again
+
+    async def set_memory(self, on: bool, turn: Turn | None = None, say: bool = True) -> str:
+        """Turn memory on or off ("turn off your memory", auren memory off, a reload), as one step holding
+        the lock, so a request waiting for it is answered after the whole switch: config.toml is changed (if
+        it says otherwise) and the generation moved on (memory.switch, for every process), and Claude starts
+        again, since its prompt and tools change. The files are kept. If config.toml can't be saved,
+        nothing changes."""
         if MAC:
-            reply = memory.UNAVAILABLE
-        else:
-            async with self.busy:
-                self._wipe_pending = None
-                if memory.enabled() == on:
-                    reply = f"My memory is already {'on' if on else 'off'}."
-                else:
-                    if not self.listening:
-                        self.set_state("thinking", f"Turning memory {'on' if on else 'off'}…")
-                    if await asyncio.to_thread(self._switch_memory, on, write):
-                        self._sync_proactive()
-                        await self._start_over(f"memory {'on' if on else 'off'}, fresh conversation")
-                        reply = ("Okay, memory's on." if on else
-                                 "Okay, memory's off. I won't remember or look up anything until you turn it back on.")
-                    else:
-                        reply = (f"I couldn't turn my memory {'on' if on else 'off'}: my settings file has a mistake "
-                                 "in it (auren config edit).")
+            await self._after_switch(memory.UNAVAILABLE, turn, say)
+            return memory.UNAVAILABLE
+        async with self.busy:
+            return await self._set_memory_now(on, turn, say)
+
+    async def _set_memory_now(self, on: bool, turn: Turn | None = None, say: bool = True) -> str:
+        """set_memory, the lock held."""
+        reply = await self._switch_memory_now(on)
+        await self._after_switch(reply, turn, say)
+        return reply
+
+    async def _after_switch(self, reply: str, turn: Turn | None, say: bool) -> None:
         if say and not self.listening:
             await self._say(reply, turn)
         elif not self.listening:
             self.idle()
-        return reply
 
-    def _switch_memory(self, on: bool, write: bool) -> bool:
-        """After any memory tool still running (an interrupted answer's), which then finds memory as it is now."""
-        with memory.LOCK:
-            if write and not save_settings({"memory.enabled": on}):
-                return False
-            self.settings["memory.enabled"] = on
-            memory.set_enabled(on)
-            return True
+    async def _switch_memory_now(self, on: bool) -> str:
+        """set_memory itself, the lock held."""
+        self._wipe_pending = None
+        now = await asyncio.to_thread(memory.state)
+        if now[0] == on and not self._memory_stale(now):
+            return f"My memory is already {'on' if on else 'off'}."
+        if not self.listening:
+            self.set_state("thinking", f"Turning memory {'on' if on else 'off'}…")
+        try:
+            done = await asyncio.to_thread(self._switch_memory, on)
+        except OSError as e:                    # memory.gen can't be written: config.toml wasn't changed
+            log.warning("memory switch failed: %s", type(e).__name__)
+            return f"error: I couldn't turn my memory {'on' if on else 'off'} ({type(e).__name__})."
+        if not done:
+            return (f"I couldn't turn my memory {'on' if on else 'off'}: my settings file has a mistake "
+                    "in it (auren config edit).")
+        self._sync_proactive()
+        await self._start_over(f"memory {'on' if on else 'off'}, fresh conversation")
+        return ("Okay, memory's on." if on else
+                "Okay, memory's off. I won't remember or look up anything until you turn it back on.")
+
+    def _switch_memory(self, on: bool) -> bool:
+        """After any memory tool still running (an interrupted answer's, another process's), which then
+        finds memory as it is now."""
+        if not memory.switch(on):
+            return False
+        self.settings["memory.enabled"] = self._memory_applied = on
+        return True
 
     async def ask_wipe(self, text: str, source: str, heard_s: float | None = None, turn: Turn | None = None) -> None:
         """"Wipe your memory": asked first at every approval level, Full access too. Only the user's own yes,
         the next thing they say (respond), deletes it; the brain is never asked, nor told of the question."""
-        t0 = time.perf_counter()
         async with self.busy:
-            self.tools.new_turn(SESSION, said=text)
-            self._wipe_pending = None
-            if MAC:
-                reply = memory.UNAVAILABLE
-            elif not memory.open_store().count() and not proactive_record().exists():
-                reply = "There's nothing in my memory to wipe."
-            else:
-                reply = "Wipe everything I remember about you? This can't be undone."
-                self._wipe_pending = time.monotonic()
-            await self._finish_answer(text, source, heard_s, t0, reply, [], turn)
+            await self._ask_wipe_now(text, source, heard_s, turn)
+
+    async def _ask_wipe_now(self, text: str, source: str, heard_s: float | None, turn: Turn | None) -> None:
+        """ask_wipe, the lock held."""
+        t0 = time.perf_counter()
+        self.tools.new_turn(SESSION, said=text)
+        self._wipe_pending = None
+        if MAC:
+            reply = memory.UNAVAILABLE
+        elif not await asyncio.to_thread(memory.has_anything):
+            reply = "There's nothing in my memory to wipe."
+        else:
+            reply = "Wipe everything I remember about you? This can't be undone."
+            self._wipe_pending = time.monotonic()
+        await self._finish_answer(text, source, heard_s, t0, reply, [], turn)
 
     async def _wipe(self, yes: bool, said: str, source: str, heard_s: float | None, turn: Turn) -> None:
         """The answer to "wipe everything I remember?" (the lock is held). A yes wipes it, and Claude starts
@@ -851,8 +1007,9 @@ class Daemon:
         self.set_state("working", "Wiping my memory", transcript=said)
         await asyncio.to_thread(memory.wipe)
         log.info("memory wiped")
-        if memory.enabled():
-            await self._start_over("memory wiped, fresh conversation")
+        # Always, memory on or off: whatever this brain was started with (memory switched off by hand since,
+        # say), the next request finds one that never saw what was wiped.
+        await self._start_over("memory wiped, fresh conversation")
         await self._finish_answer(said, source, heard_s, t0, "Done. My memory of you is wiped.", [], turn)
 
     async def release(self) -> str:
@@ -917,15 +1074,19 @@ class Daemon:
 
     async def forget(self, say: bool = True, turn: Turn | None = None) -> None:
         async with self.busy:
-            # Fresh (the panel, the phone) while someone is talking: the brain restarts under the listen, which
-            # keeps its state, or the phone would take "thinking" for the end of its listen and stop recording.
-            if not self.listening:
-                self.set_state("thinking", "Starting fresh…")
-            self._fresh()
-            await self._restart_brain(self.brain.forget)
-            log.info("fresh conversation")
-            self._history({"at": time.time(), "source": "forget", "transcript": "", "reply": "(fresh conversation)",
-                           "tools": [], "brain": self._brain_name()})
+            await self._forget_now(say, turn)
+
+    async def _forget_now(self, say: bool = True, turn: Turn | None = None) -> None:
+        """forget, the lock held."""
+        # Fresh (the panel, the phone) while someone is talking: the brain restarts under the listen, which
+        # keeps its state, or the phone would take "thinking" for the end of its listen and stop recording.
+        if not self.listening:
+            self.set_state("thinking", "Starting fresh…")
+        self._fresh()
+        await self._restart_brain(self.brain.forget)
+        log.info("fresh conversation")
+        self._history({"at": time.time(), "source": "forget", "transcript": "", "reply": "(fresh conversation)",
+                       "tools": [], "brain": self._brain_name()})
         if self.listening:
             return
         if say:
@@ -938,19 +1099,24 @@ class Daemon:
         turn = turn or Turn("desk")
         try:
             own = source != "phone-share"
-            if own and FORGET.match(text) and not (memory.enabled() and CLEAR_MEMORY.search(text)):
-                await self.forget(turn=turn)
-                return
-            if own and (m := MEMORY_TOGGLE.match(text)):
-                await self.set_memory((m["a"] or m["b"] or m["c"]).lower() == "on", turn=turn)
-                return
-            if own and MEMORY_WIPE.match(text):
-                await self.ask_wipe(text, source, heard_s, turn=turn)
-                return
-            if own and self._proactive and proactive.briefing_on(self.settings) and BRIEF.match(text):
-                await self.brief(text, source, heard_s, turn=turn)
-                return
             async with self.busy:                          # one request at a time; later ones wait
+                # Read with what was left for between answers applied (a memory switch among it).
+                if own and FORGET.match(text) and not (memory.enabled() and CLEAR_MEMORY.search(text)):
+                    await self._forget_now(turn=turn)
+                    return
+                if own and (m := MEMORY_TOGGLE.match(text)):
+                    on = (m["a"] or m["b"] or m["c"]).lower() == "on"
+                    if MAC:
+                        await self._after_switch(memory.UNAVAILABLE, turn, True)
+                    else:
+                        await self._set_memory_now(on, turn)
+                    return
+                if own and MEMORY_WIPE.match(text):
+                    await self._ask_wipe_now(text, source, heard_s, turn)
+                    return
+                if own and self._proactive and proactive.briefing_on(self.settings) and BRIEF.match(text):
+                    await self._brief_now(text, source, heard_s, turn)
+                    return
                 # A plain yes or no to what it just asked is read here, not by the brain: the user's own words
                 # are the proof, and nothing waits for a model to turn them into a tool call. Something shared
                 # from the phone isn't their words: it never answers a question, whatever it says.
@@ -1030,16 +1196,27 @@ class Daemon:
                      same_task: bool = False, already: list[str] | None = None, turn: Turn | None = None) -> None:
         """Ask the brain (the lock is held). text: what the user said; brain_text: what the brain gets, if not that."""
         t0 = time.perf_counter()
-        # Counted here, before "thinking" shows: a cancel from now on sticks (the worker can't undo it). The judge
-        # reads what the user said once: an answer's follow-up (brain_text) was counted by _answer.
-        self.tools.new_turn(SESSION, same_task=same_task,          # once per user message, whichever brain answers
-                            said="" if brain_text is not None else text)
+        # Counted here, before "thinking" shows: a cancel from now on sticks (the worker can't undo it), the
+        # wait for the memory files below included. The judge reads what the user said once: an answer's
+        # follow-up (brain_text) was counted by _answer.
+        said = "" if brain_text is not None else text
+        self.tools.new_turn(SESSION, same_task=same_task, said=said)  # once per user message, whichever brain answers
+        self.set_state("thinking", text, transcript=text)
+        self._show("Thinking…", "thinking")
+        if await self._follow_memory():          # the memory state this request goes by, taken once
+            self.tools.heard(SESSION, said)      # a fresh conversation began in it: what was said still counts
+        if self.tools.cancelled(SESSION):        # stopped during that wait: the brain isn't asked at all
+            log.info("cancelled before the brain was asked")
+            self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
+                           "tools": list(already or []), "heard_s": heard_s,
+                           "think_s": round(time.perf_counter() - t0, 2), "brain": "none"})
+            if not self.listening:
+                self.idle("cancelled")
+            return
         earlier, self._earlier = self._earlier, ()
         to_brain = (brain_text or text) if not earlier else f"({' '.join(earlier)})\n{brain_text or text}"
         if turn and turn.origin == "phone":
             to_brain = f"{PHONE_NOTE}\n{to_brain}"
-        self.set_state("thinking", text, transcript=text)
-        self._show("Thinking…", "thinking")
         tools = list(already or [])
         reply = ""
 
@@ -1528,55 +1705,60 @@ class Daemon:
         the quiet rules say. What was waiting to be said is in it. It is delivered as something said
         unprompted is (speak_proactive): marked before any audio, undone if the talk key cuts it off or it
         fails before a word, and kept in the history once it is heard."""
-        t0 = time.perf_counter()
         async with self.busy:
-            self.tools.new_turn(SESSION, said=text)
-            self._wipe_pending = None
-            engine = self._proactive
-            if engine is None:                      # turned off while this waited for the lock
-                reply = "My briefings are off."
-                self._briefed(text, source, heard_s, t0, reply, "none")
+            await self._brief_now(text, source, heard_s, turn)
+
+    async def _brief_now(self, text: str, source: str, heard_s: float | None = None,
+                         turn: Turn | None = None) -> None:
+        """brief, the lock held."""
+        t0 = time.perf_counter()
+        self.tools.new_turn(SESSION, said=text)
+        self._wipe_pending = None
+        engine = self._proactive
+        if engine is None:                      # turned off while this waited for the lock
+            reply = "My briefings are off."
+            self._briefed(text, source, heard_s, t0, reply, "none")
+            await self._say(reply, turn)
+            return
+        self.set_state("thinking", text, transcript=text)
+        self._show("Thinking…", "thinking")
+        token = self._brief_token = object()
+        try:
+            b = await engine.brief_now()
+        except Interrupted:
+            b = None
+        cut = self._say_token = _Cut()          # Stop and the talk key reach it from here on
+        undo = None
+        try:
+            if self._may_brief(engine, b, token):
+                undo = await engine.delivered(b)
+            # Stop may have come meanwhile, the talk key may be held, memory may have been wiped or turned
+            # off, briefings turned off: then nothing of it is said or kept.
+            if undo is None or cut.is_set() or not self._may_brief(engine, b, token):
+                if undo is not None:
+                    await engine.undelivered(undo)
+                if self._brief_token is token:
+                    self._brief_token = None
+                self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
+                               "tools": [], "heard_s": heard_s, "proactive": ["briefing"], "brain": "none"})
+                if not self.listening:
+                    self.idle("cancelled")
+                return
+            self._brief_token = None
+            reply, brain = b.text, b.brain
+
+            def heard() -> None:
+                self._briefed(text, source, heard_s, t0, reply, brain)
+            if turn and turn.origin == "phone":
+                heard()
                 await self._say(reply, turn)
                 return
-            self.set_state("thinking", text, transcript=text)
-            self._show("Thinking…", "thinking")
-            token = self._brief_token = object()
-            try:
-                b = await engine.brief_now()
-            except Interrupted:
-                b = None
-            cut = self._say_token = _Cut()          # Stop and the talk key reach it from here on
-            undo = None
-            try:
-                if self._may_brief(engine, b, token):
-                    undo = await engine.delivered(b)
-                # Stop may have come meanwhile, the talk key may be held, memory may have been wiped or turned
-                # off, briefings turned off: then nothing of it is said or kept.
-                if undo is None or cut.is_set() or not self._may_brief(engine, b, token):
-                    if undo is not None:
-                        await engine.undelivered(undo)
-                    if self._brief_token is token:
-                        self._brief_token = None
-                    self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
-                                   "tools": [], "heard_s": heard_s, "proactive": ["briefing"], "brain": "none"})
-                    if not self.listening:
-                        self.idle("cancelled")
-                    return
-                self._brief_token = None
-                reply, brain = b.text, b.brain
-
-                def heard() -> None:
-                    self._briefed(text, source, heard_s, t0, reply, brain)
-                if turn and turn.origin == "phone":
-                    heard()
-                    await self._say(reply, turn)
-                    return
-                end = await self.say(reply, started=heard, token=cut)
-                if end in ("preempted", "quiet") or (end == "failed" and not self._played):
-                    await engine.undelivered(undo)
-            finally:
-                if self._say_token is cut:
-                    self._say_token = None
+            end = await self.say(reply, started=heard, token=cut)
+            if end in ("preempted", "quiet") or (end == "failed" and not self._played):
+                await engine.undelivered(undo)
+        finally:
+            if self._say_token is cut:
+                self._say_token = None
 
     def _may_brief(self, engine, b, token) -> bool:
         """May the "what's up" just written be said? Not after Stop (it clears _brief_token), with the talk key

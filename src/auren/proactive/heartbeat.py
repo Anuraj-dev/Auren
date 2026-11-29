@@ -245,10 +245,11 @@ class Heartbeat:
             st = memory.open_store()
             guard = st.guard()
             from ..memory import core as core_mod
+            from ..memory import store as store_mod
             core = "\n".join(line for line in core_mod.render(st).splitlines() if not guard.holds(line))
             loops = []
             for f in st.facts([scheduler.LOOPS]):
-                if guard.holds_fact(f.text, f.file):
+                if guard.holds(f.text, store_mod.named(f.file)):
                     continue
                 due = _local(f.fields.get("due", ""))
                 loops.append(f"{f.text} (due {due})" if due else f.text)

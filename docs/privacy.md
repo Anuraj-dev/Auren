@@ -41,7 +41,7 @@ Paths follow the XDG base directories. These defaults apply unless you override 
 |---|---|
 | `~/.config/auren/` | API key file, settings, vocabulary, instructions, routines, and UI preferences |
 | `~/.local/state/auren/history.jsonl` | Transcripts, replies, tool names, timings, and brain used |
-| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), `.tombstones` (salted hashes of every secret value saved, 0600), `.lock`, and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt |
+| `~/.local/state/auren/memory/` | What Auren remembers about you, as Markdown you can read and edit: `core.md`, `prefs.md`, `loops.md`, `people/`, `projects/`, `secrets.md` (mode 0600), and `index.sqlite`, a search index over those files and `history.jsonl` that can be deleted at any time and is rebuilt. Next to the folder: `memory.tombstones` (salted hashes of every secret value saved, 0600), `memory.lock` and `memory.gen` (a counter moved on when memory is turned on or off or wiped) |
 | `~/.local/state/auren/daemon.log` | Activity, failures, questions, and diagnostic details |
 | `~/.local/state/auren/jobs/` | Shell job output |
 | `~/.local/state/auren/herdr-jobs.json` | Jobs Auren created in herdr |
@@ -58,26 +58,52 @@ Memory is on by default on Linux and not available on macOS yet. Auren saves a f
 from a conversation on its own yet. `secrets.md` is never indexed, never searched and never put in the
 prompt, and a secret is saved exactly as given (spaces, quotes and all). Past exchanges that mention
 passwords, PINs, keys, codes or tokens are left out of the index. Nothing that holds a secret's value,
-whatever its case, is indexed, searched or put in the prompt: not a past exchange, not a fact (copied into
-`core.md`, say) and not a file's name (a project named after a password). That includes the values of
-secrets since forgotten or changed: each value saved is kept as a salted SHA-256 hash in `.tombstones` in
-the memory folder (mode 0600), so the conversation where you said an old password stays out of search. A
-value under six characters (a PIN) is matched only as a whole word. The arguments of memory tools and what
-`memory_secret` returns are not written to `daemon.log`, and `history.jsonl` records only the tools' names.
+whatever its case, is indexed, searched, put in the prompt or said back when a fact is saved: not a past
+exchange, not a fact (copied into `core.md`, say) and not a file's name (a project named after a
+password). A secret saved now is found as it is anywhere, inside a longer word too, whatever its length
+(`!@#`, `739` in `7390`); as words, runs of letters and digits with anything else a boundary, so
+`entry=739`, `739/740` and `sticker=purple-otter-42` hold 739 and purple-otter-42; and in its file-name
+form (`Café Door` is `caf-door`), cut to 60 characters as a long name's file is. That includes the values of secrets since forgotten or changed: each
+value saved (one written into `secrets.md` by hand too, before any change to the files, a search or a
+wipe) is kept as salted SHA-256 hashes, of its words and of the value as it is, in `memory.tombstones`,
+next to the memory folder (mode 0600), so the conversation where you said an old password stays out of
+search.
+
+**Limitation:** a forgotten or changed secret is found again only as whole words or whole pieces (with up
+to two characters more on either end, such as punctuation): inside a longer word, `xxxpurple-otter-42xxx`,
+it isn't, since a hash can't be looked for inside a word. While the secret is saved, it is. The
+arguments of memory tools, their errors and what `memory_secret` returns are not written to `daemon.log`,
+`auren chat` doesn't show a secret's arguments, and `history.jsonl` records only the tools' names.
+
+**Limitation:** a memory tool call is matched to its request by the conversation it comes from, not by
+the request itself. A call the model sent before a wipe or a switch, delayed so long that it reaches Auren
+only after the next request has begun, goes by that request's memory state: a fact it saves can come back
+after the wipe. Auren's MCP server doesn't carry the generation its brain was started with yet.
 
 **Limitation:** what you say and what Auren replies is written as it is, as before memory, to
 `daemon.log` and `history.jsonl`. If you dictate a password ("remember my door code is 739"), it is in
 those two files, even though memory keeps it out of search and the prompt.
 
 - **Off:** say "turn off your memory" (or `auren memory off`, or `memory.enabled = false`). Nothing is read
-  or written in the memory folder, and the prompt and tools are what they were without memory. The files
+  or written in the memory folder or next to it, and the prompt and tools are what they were without
+  memory; with no memory saved yet (no fact, `memory.lock` alone doesn't count), turning it off writes `config.toml`
+  alone. A `config.toml` that can't
+  be read, isn't valid TOML, has a `memory` that isn't a table, or a `memory.enabled` that isn't `true` or
+  `false` (`1` and `"true"` included) is memory off too, until it's fixed (logged once). `auren memory
+  on|off` during an answer writes `config.toml` at once, as `auren config set` does, and the last write
+  wins; Claude restarts after that answer. The files
   stay; "turn your memory back on" uses them again. Either way Claude restarts with a fresh conversation,
-  after the answer in progress and before anything asked after it. An `auren chat` already open keeps the
-  setting it started with; start it again to pick up the change.
+  after the answer in progress and before anything asked after it. The switch holds for every Auren
+  process: an `auren chat` already open, or the daemon after `memory.enabled` was changed by hand, starts
+  its Claude again before its next answer, and a memory tool call already on its way finds memory off and
+  does nothing.
 - **Wipe:** say "wipe your memory". Auren asks first, at every approval level, and only your "yes" as the
-  next thing you say deletes what is in `~/.local/state/auren/memory/`; anything else cancels it. It keeps
-  `.tombstones` (so old secrets stay out of search) and does not delete `history.jsonl`. You can also delete the folder
-  yourself, or edit or delete any of its files; the index follows the files.
+  next thing you say deletes the `~/.local/state/auren/memory/` folder (the index too); anything else
+  cancels it. It keeps `memory.tombstones` (so old secrets stay out of search) and does not delete
+  `history.jsonl`. A wipe you confirm while memory is off may write `memory.lock`, `memory.gen` and
+  `memory.tombstones` (the hashes of secrets written into `secrets.md` by hand) next to the folder. The index is kept with SQLite's
+  secure delete, so what is taken out of it (an exchange found to hold a secret later) is overwritten on
+  disk, not only unlisted. You can also delete the folder yourself, or edit or delete any of its files; the index follows the files.
 
 With memory on, Auren can also speak first (Linux only): a reminder you set, a finished agent job, a low
 battery, an update, a short briefing, and, if you turn on `proactive.heartbeat`, a remark of its own now

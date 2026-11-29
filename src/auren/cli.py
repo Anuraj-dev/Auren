@@ -40,11 +40,26 @@ def _short(value, n: int = 160) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
+_HIDDEN = ("memory_secret", "memory_save", "memory_forget", "memory_pin")
+
+
+def _call_shown(name: str, args) -> str:
+    """A tool call's arguments as the chat shows them. A memory tool's that can hold a secret's value are
+    never shown: memory_secret's, and those of every save, forget and pin (a name or a fact can hold one,
+    and the guard only filters what comes back)."""
+    name = str(name)
+    if name.endswith("memory_secret"):
+        return "(a secret: not shown)"
+    if name.endswith(_HIDDEN):
+        return "(not shown)"
+    return _short(args, 120)
+
+
 def handle(brain, text: str, replied=lambda text: None) -> None:
     try:
         for ev in brain.ask(text):
             if ev[0] == "tool":
-                print(f"{DIM}  → {ev[1]}({_short(ev[2], 120)}){END}")
+                print(f"{DIM}  → {ev[1]}({_call_shown(ev[1], ev[2] if len(ev) > 2 else {})}){END}")
             elif ev[0] == "result":
                 shown = "(a secret: not shown)" if str(ev[1]).endswith("memory_secret") else _short(ev[2])
                 print(f"{DIM}    ← {shown}{END}")
@@ -61,6 +76,24 @@ def handle(brain, text: str, replied=lambda text: None) -> None:
         print(f"{RED}usage limit reached on the backup brain too ({e}).{END}")
     except BrainError as e:
         print(f"{RED}brain error: {e}{END}")
+
+
+def _follow_memory(brain, seen: tuple[bool, int], runtime=None, session: str = "") -> tuple[bool, int]:
+    """Memory was turned on or off, or wiped, since the brain started (by the daemon, or `auren memory`):
+    it starts again, as the daemon's does, since its prompt and tools are fixed when it starts. The
+    runtime is told first: forget() warms the new Claude now, and its prompt goes by what the runtime says."""
+    from . import memory
+    now = memory.state()
+    if now[0] != seen[0] or (now[0] and now[1] != seen[1]):
+        if runtime is not None:
+            runtime.set_memory(session, now)
+        if hasattr(brain, "forget"):
+            brain.forget()
+        else:                               # the backup brain alone (--backup) starts fresh each request
+            brain.history.clear()
+        what = f"memory {'on' if now[0] else 'off'}" if now[0] != seen[0] else "memory changed"
+        print(f"{DIM}  ({what}: a fresh conversation){END}")
+    return now
 
 
 def _permissions() -> int:
@@ -253,16 +286,17 @@ def main() -> None:
     s = load()
     runtime.set_level(s["safety"])
     from . import memory
-    memory.set_enabled(s["memory.enabled"])         # as it is now: `auren memory on|off` later is for the daemon
     if a.backup:
         brain = CodexBrain(runtime, session, model=s["brain.codex_model"], effort=s["brain.codex_effort"])
     else:
         brain = Brain(runtime, session, mode=s["brain"], effort=a.effort or s["effort"],
                       claude_model=a.model or s["brain.claude_model"], codex_model=s["brain.codex_model"],
                       codex_effort=s["brain.codex_effort"], think=not a.no_think)
+    seen = memory.state()                           # what the brain starts with: memory on or off
+    runtime.set_memory(session, seen)               # its prompt, core and memory tools go by it
     try:
         if a.cmd == "ask":
-            runtime.new_turn(session, said=" ".join(a.text))
+            runtime.new_turn(session, said=" ".join(a.text), memory=seen)
             handle(brain, " ".join(a.text), lambda t: runtime.replied(session, t))
         else:
             print(f"{DIM}auren chat: type a request (Ctrl-D to quit){END}")
@@ -272,7 +306,8 @@ def main() -> None:
                 except EOFError:
                     break
                 if text:
-                    runtime.new_turn(session, said=text)
+                    seen = _follow_memory(brain, seen, runtime, session)
+                    runtime.new_turn(session, said=text, memory=seen)
                     handle(brain, text, lambda t: runtime.replied(session, t))
     finally:
         brain.stop()
