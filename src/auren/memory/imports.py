@@ -55,12 +55,9 @@ extract = facts
 
 def secret_like(*texts: str, guard=None) -> bool:
     """Does any of these hold a saved secret's value, or look like a password, PIN, key or token? The one
-    detector (index.secretive), and an assignment with spaces round it (GITHUB_TOKEN = x), which it lets by."""
+    detector, index.secretive."""
     from .index import secretive
-    return secretive(*texts, guard=guard) or any(t and _NAMED_SECRET.search(t) for t in texts)
-
-
-_NAMED_SECRET = re.compile(r"\b\w*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)\w*\s*[:=]", re.I)
+    return secretive(*texts, guard=guard)
 
 
 @dataclass
