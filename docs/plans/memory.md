@@ -36,11 +36,11 @@ Status: agreed, not started. The design and its reasons are in
 
 ## PR 2: extraction, ageing, Memory page
 
-- `memory/extract.py`: a one-off Haiku call through the existing brain adapters (Codex on a usage limit),
+- `memory/extract.py`: a one-off Haiku call (`brain/oneoff.py`, Claude only; a limit waits for next time),
   run after 5 idle minutes and before each fresh conversation. Input: new exchanges plus the current
   files. Output: a structured list of add/update/replace/close operations, applied by code, not by the
-  model writing files. Health and money facts are dropped unless the exchange had an explicit
-  "remember". A checkpoint in `memory/.extracted` records the last processed exchange.
+  model writing files. Ops the model labels `sensitive` are dropped unless the cited exchange had an
+  explicit "remember". A checkpoint in `memory.extracted` records the last processed exchange.
 - `memory/age.py`: drop facts unused for 90 days out of the core (`last_used` is updated whenever
   search returns a fact).
 - `omarchy-plugin/`: a Memory page with the master switch, recent automatic saves (delete), the core

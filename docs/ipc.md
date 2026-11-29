@@ -90,8 +90,8 @@ while Auren thinks or works stops the answer as always; `cancel` stops it at any
 | `memory core` | JSON list of `core.md`'s facts, pinned first, each with `in_prompt` (it goes in the prompt now) and `aged` (unused for 90 days: out of the prompt, still searchable) |
 | `memory pin <id>` / `memory unpin <id>` | Pin a fact (kept in the core, never aged; one in another file moves to `core.md`) or unpin it. Replies `pinned <id>` / `unpinned <id>` |
 | `memory delete <id>` | Forget one fact (every copy of its id). Replies `deleted <id>` |
-| `memory folder` / `memory open` | The memory folder's path / open it with `xdg-open` (refused while it isn't there: nothing is made) |
-| `memory set <toggle> on\|off` | Write one of the toggles in `memory status` to `config.toml` (a bare name is under `memory.`: `memory set extract off`). Replies `<key> on\|off` |
+| `memory folder` / `memory open` | The memory folder's path / open it with `xdg-open` (refused with memory off or unavailable, and while it isn't there: nothing is made) |
+| `memory set <toggle> on\|off` | Write one of the toggles in `memory status` to `config.toml` (a bare name is under `memory.`: `memory set extract off`). Replies `<key> on\|off`, or `error: couldn't write <key> to config.toml`. `extract off` stops a running round; `extract on` starts after what was said while it was off |
 | `reload` | Re-read `config.toml` and the vocabulary and apply what changed (`auren config` and `auren vocab` send it). With no answer in progress it is applied before it replies (`no changes`, `Auren picked it up`, `Auren picked up the new words`); with one, it replies `Auren picks it up after the current answer` at once and is applied, with the file as it is then, before any request waiting. Any change to `memory.enabled` is a switch (Claude restarts); `error: memory couldn't be switched (...)` if `memory.gen` can't be written |
 | `permissions` / `permissions microphone\|accessibility\|screen` / `permissions status` | macOS only: ask for all the permissions, or one, or just report them, as JSON with `program` (Auren.app, or the Python macOS asks about without it), `talk_keys` (the key listener is running), `keys_waiting` (it starts by itself once Accessibility is allowed), `waiting` (allowed, as a new process sees it, but this one can use it only from its next start), `restarting` (what the daemon restarts itself for once it's idle, exiting with 75 so its launch agent starts it again) and `restart` (what that restart was already tried for and didn't turn on: the user's Restart). The setup window, `auren doctor` and `auren permissions` send it |
 | `quit` | Stop the daemon |
@@ -109,8 +109,8 @@ For every `memory` command but `on|off`, a reply starting `error:` is a failure 
 | `~/.config/auren/instructions.md` | user | Extra instructions for the brain (after the laptop facts) |
 | `~/.config/auren/vocab.txt` | user | Extra words for speech recognition, one per line, most important first (`auren vocab`, the panel's Vocabulary page) |
 | `~/.local/state/auren/mascot.json` | mascot | Its place and size |
-| `~/.local/state/auren/history.jsonl` | daemon | Every exchange (read by the bar plugin). One had with memory on also has `memory`: the generation it was had in, which extraction goes by |
-| `~/.local/state/auren/memory/.extracted` | daemon (extraction) | `{"offset": n}`: how far `history.jsonl` has been read for memories. Made only once the memory folder is there |
+| `~/.local/state/auren/history.jsonl` | daemon | Every exchange (read by the bar plugin). One had with memory on and `memory.extract` true also has `memory`: the generation it was had in, which extraction goes by |
+| `~/.local/state/auren/memory.extracted` | daemon (extraction) | `{"inode", "offset", "start", "hash"}`: how far `history.jsonl` has been read for memories (the sha256 of the last line read, from `start` to `offset`; another inode or hash reads from 0). Written after every round, whether or not anything was saved |
 | `~/.local/state/auren/daemon.log` | daemon | Log |
 | `~/.local/state/auren/phone/` | daemon, `auren phone` | Paired phones (token hashes), the open pairing, the phone's inbox ([phone.md](phone.md#files)) |
 | `~/.local/state/auren/herdr-jobs.json` | tools | herdr tabs Auren created |

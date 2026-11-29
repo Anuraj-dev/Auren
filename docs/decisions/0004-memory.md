@@ -38,8 +38,9 @@ Two tiers:
 | Open loops | fact | reminders, promises, agent jobs you're waiting on |
 | Episodes | raw history | past exchanges in `history.jsonl`, searched only |
 
-Secrets may be stored too (see below). Health and money facts are stored only when you say
-"remember". Extraction never picks them up on its own.
+Secrets may be stored too (see below). Sensitive facts (health, money and the like) are stored only
+when you say "remember": extraction's model labels them `sensitive`, and code drops a labelled one unless
+the exchange it cites asked to remember. There is no word list.
 
 ## Storage
 
@@ -115,9 +116,9 @@ All three are under the master switch.
   preference.
 
 **Which brain.** Extraction, the briefing and the heartbeat run as their own one-off calls, outside
-the main conversation, so they never wait behind a request or fill its context. On a Claude usage
-limit they fall back to Codex (decision 0003). While both are limited, extraction waits and the
-heartbeat skips its turn.
+the main conversation, so they never wait behind a request or fill its context. They use Claude only
+(no tools, no MCP servers, an empty config), so what they send goes to one provider: on a usage limit
+extraction keeps its checkpoint and tries again next time, and the heartbeat skips its turn.
 
 ## Settings
 

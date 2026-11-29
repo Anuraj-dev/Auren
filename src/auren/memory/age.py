@@ -4,6 +4,8 @@ in the prompt) and stays in core.md, searchable. Nothing is deleted.
 Used is the latest of its `saved` and `used` dates. `used` moves on whenever memory_search returns the fact
 (Store.touch), and whenever extraction finds it mentioned, updates it or sees it said again; so a fact that
 comes back into use is back in the core. Pinned facts never age, nor does a line written by hand with no date.
+memory.extract false doesn't stop ageing (only search then marks a fact used). A date may carry a time
+(`2026-11-29T09:00:00`, what extraction writes); its day is what counts.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ def last_used(fact: Fact) -> datetime.date | None:
     got = []
     for key in ("saved", "used"):
         try:
-            got.append(datetime.date.fromisoformat(fact.fields.get(key, "")))
+            got.append(datetime.date.fromisoformat(fact.fields.get(key, "")[:10]))     # a date, or a time
         except ValueError:
             pass
     return max(got) if got else None
