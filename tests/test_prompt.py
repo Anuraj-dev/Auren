@@ -16,9 +16,11 @@ def test_no_personal_words_in_the_code():
 def test_rules_follow_the_integrations():
     full = prompt.rules({"herdr", "browser", "screen"})
     bare = prompt.rules(set())
-    assert "start_agent" in full and "browser_open" in full and "click_at" in full
-    assert "start_agent" not in bare and "browser_open" not in bare and "click_at" not in bare
-    assert "Coding agents aren't connected" in bare and "can't move or click the mouse" in bare
+    assert "prompt_agent" in full and "browser_open" in full and "click_at" in full
+    assert "prompt_agent" not in bare and "browser_open" not in bare and "click_at" not in bare
+    assert "opens the agent in a new terminal window" in bare and "can't move or click the mouse" in bare
+    assert "unless they name another" in full and "unless they name another" in bare
+    assert "\"Open code\" is the OpenCode agent" in full and "\"Open code\" is the OpenCode agent" in bare
 
 
 def test_english_only_rules_preserve_the_snapshot_and_pending_confirmations():
@@ -54,6 +56,38 @@ def test_snapshot_without_herdr_leaves_it_out():
             "hyprland": {"windows": [], "active_workspace": 1}}
     assert "herdr" not in render.render_live(live)
     assert "herdr" in render.render_live({**live, "herdr": {"workspaces": []}})
+
+
+def test_snapshot_with_herdr_but_no_server_says_no_workspaces(monkeypatch):
+    from auren.profile import collect
+    error = ['{"id":"cli:workspace:list","error":{"code":"server_not_running"}}']
+    def run(cmd, **kw):
+        raise RuntimeError(f"herdr exited 1: {error[0]}")
+    monkeypatch.setattr(collect, "run", run)
+    assert collect.herdr() == {"workspaces": []}
+    assert render._herdr(collect.herdr()) == ["- none open"]
+    error[0] = "boom"
+    assert "error" in collect.herdr()                 # other failures still show
+
+
+def test_snapshot_names_special_workspaces_without_ids(monkeypatch):
+    import json
+
+    from auren.profile import collect
+    clients = [{"class": "org.omarchy.herdr", "address": "0x1",
+                "workspace": {"address": "special:scratchpad", "type": "special", "name": "special:scratchpad"}},
+               {"class": "helium", "address": "0x2", "workspace": {"address": "2", "id": 2, "type": "normal", "name": "2"}}]
+    monitors = [{"name": "eDP-1", "width": 1920, "height": 1080, "scale": 1.25, "focused": True,
+                 "activeWorkspace": {"address": "2", "id": 2, "type": "normal", "name": "2"},
+                 "specialWorkspace": {"address": "", "type": "", "name": ""}}]
+    out = {"clients": clients, "activewindow": {"address": "0x2"}, "monitors": monitors}
+    monkeypatch.setattr(collect, "run", lambda cmd, **kw: json.dumps(out[cmd[1]]))
+    h = collect.hyprland()
+    assert [w["workspace"] for w in h["windows"]] == [2, "special:scratchpad"] and h["active_workspace"] == 2
+    named = {"address": "notes", "type": "normal", "name": "notes"}          # named ones have no id either
+    clients[1]["workspace"] = monitors[0]["activeWorkspace"] = named
+    h = collect.hyprland()
+    assert [w["workspace"] for w in h["windows"]] == ["notes", "special:scratchpad"] and h["active_workspace"] == "notes"
 
 
 def test_the_approval_level_is_only_mentioned_when_it_changes_what_the_brain_should_do():

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Coding agents start without herdr on Omarchy too.** Before, without herdr (or with it turned off) Auren
+  said it couldn't hand big jobs to an agent. Now `start_agent` opens the agent in a new terminal window, in
+  its folder with its task, as it already did on a Mac. You follow it in that window: Auren can't read or
+  prompt it later.
+
+### Fixed
+
+- **Starting a coding agent works again after a reboot on Omarchy 4.6.** Omarchy no longer starts herdr at
+  login, and `start_agent` failed with "no herdr server is running". Auren now starts herdr's server itself
+  when it starts a job, in its own scope, so restarting or updating Auren doesn't stop your agents. Asking
+  what's running doesn't start it: no server simply means no agents.
+- **Clicking and dragging on the screen work on Hyprland 0.57.** Its windows on a special workspace (the
+  scratchpad) have no workspace id any more, and every click and drag failed with "KeyError: 'id'" while
+  one was open, like herdr's. A window in a scratchpad that is showing can now be clicked too, and Spotify
+  again says when its window is hidden in the scratchpad instead of typing into it.
+
 ## 0.1.10
 
 ### Added
