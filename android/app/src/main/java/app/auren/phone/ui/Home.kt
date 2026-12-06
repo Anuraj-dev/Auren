@@ -19,9 +19,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -32,15 +34,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,6 +60,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -73,15 +80,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -104,10 +112,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -165,6 +181,8 @@ fun HomeScreen(
     onSettings: () -> Unit,
     onPairAgain: () -> Unit,
     askMic: (() -> Unit) -> Unit,
+    onLiveMode: () -> Unit = {},
+    onWatchScreen: () -> Unit = {},
 ) {
     val link by Remote.link.collectAsStateWithLifecycle()
     val st by Remote.state.collectAsStateWithLifecycle()
@@ -181,6 +199,8 @@ fun HomeScreen(
     val inbox by Remote.inbox.collectAsStateWithLifecycle()
     val update by Updates.status.collectAsStateWithLifecycle()
 
+    val caps by Remote.caps.collectAsStateWithLifecycle()
+    val hasScreenCap = "screen" in caps
     val speaking by Remote.speaker.speaking.collectAsStateWithLifecycle()
     val connected = link.kind == LinkKind.CONNECTED
     // What the mascot shows: the PC's state, plus what this phone is doing (holding the mic, reading a reply aloud).
@@ -216,134 +236,139 @@ fun HomeScreen(
         if (st.awaiting && connected) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        // 1. Compact Top Bar (with live mini-visor when chat has messages)
+    Column(Modifier.fillMaxSize()) {
+        // 1. Calm flat matte top bar
         TopBar(
             pcName = pc?.name ?: "PC",
             link = link,
             st = st,
             mood = mood,
             level = level,
-            showMiniVisor = lines.isNotEmpty(),
+            showFresh = lines.isNotEmpty(),
+            hasScreenCap = hasScreenCap,
             blindfold = st.blindfold,
-            readAloud = readAloud,
             unread = unread,
             updateAvailable = update is UpdateStatus.Available,
             onDesk = onDesk,
+            onWatchScreen = onWatchScreen,
             onControls = { showControls = true },
             onInbox = onInbox,
             onSettings = onSettings,
         )
 
-        // 2. Disconnected / Revoked banner
-        AnimatedVisibility(
-            visible = !connected && link.kind != LinkKind.CONNECTING,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            LinkCard(pc?.name ?: "your PC", link, onPairAgain)
-        }
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
+            // 2. Disconnected / Revoked banner
+            AnimatedVisibility(
+                visible = !connected && link.kind != LinkKind.CONNECTING,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                LinkCard(pc?.name ?: "your PC", link, onPairAgain)
+            }
 
-        // 2b. Live Inbox arrival chip (closes "Get PC screenshot" & send_to_phone loop when in chat)
-        AnimatedVisibility(
-            visible = lines.isNotEmpty() && freshInboxItem != null,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            val arrived = freshInboxItem
-            if (arrived != null) {
-                Surface(
-                    onClick = { freshInboxItem = null; onInbox() },
-                    shape = RoundedCornerShape(18.dp),
-                    color = Au.Raised.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, Au.Gold.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            // 2b. Live Inbox arrival chip
+            AnimatedVisibility(
+                visible = lines.isNotEmpty() && freshInboxItem != null,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                val arrived = freshInboxItem
+                if (arrived != null) {
+                    Surface(
+                        onClick = { freshInboxItem = null; onInbox() },
+                        shape = RoundedCornerShape(12.dp),
+                        color = Au.Raised,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
                     ) {
-                        IconWell(Icons.Filled.Email, Au.Gold, size = 28.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            (arrived.title.ifBlank { "New ${arrived.kind} from ${pc?.name ?: "PC"}" }) + " · Open Inbox",
-                            color = Au.Text,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = { freshInboxItem = null }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Filled.Close, "Dismiss", tint = Au.Muted, modifier = Modifier.size(15.dp))
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.Email, null, tint = Au.Accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                (arrived.title.ifBlank { "New ${arrived.kind} from ${pc?.name ?: "PC"}" }) + " · Open Inbox",
+                                color = Au.Text,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { freshInboxItem = null }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Filled.Close, "Dismiss", tint = Au.Muted, modifier = Modifier.size(15.dp))
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // 3. Main Content: Hero empty state OR Persistent Chat Stream
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (lines.isEmpty()) {
-                HeroEmptyState(
-                    mood = mood,
-                    blindfold = st.blindfold,
-                    level = level,
-                    st = st,
-                    desk = desk,
-                    connected = connected,
-                    talkOpening = talk != null,
-                    unread = unread,
-                    recentAsks = recentAsks,
-                    onAsk = { Remote.ask(it) },
-                    onLoadDraft = { Remote.setDraft(it) },
-                    onHandsFree = { askMic { Remote.startConversation() } },
-                    onInbox = onInbox,
-                    onDesk = onDesk,
-                )
-            } else {
-                ConversationList(
-                    lines = lines,
-                    pcName = pc?.name ?: "PC",
-                    connected = connected,
-                    onAsk = { Remote.ask(it) },
-                    onAskAgain = { Remote.askAgain(it) },
-                    onLoadDraft = { Remote.setDraft(it) },
-                    onSpeak = { Remote.speakLine(it) },
-                )
+            // 3. Main Content: Hero empty state OR Clean Chat Stream
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (lines.isEmpty()) {
+                    HeroEmptyState(
+                        mood = mood,
+                        blindfold = st.blindfold,
+                        level = level,
+                        st = st,
+                        desk = desk,
+                        hasScreenCap = hasScreenCap,
+                        connected = connected,
+                        talkOpening = talk != null,
+                        unread = unread,
+                        recentAsks = recentAsks,
+                        onAsk = { Remote.ask(it) },
+                        onLoadDraft = { Remote.setDraft(it) },
+                        onLiveMode = onLiveMode,
+                        onWatchScreen = onWatchScreen,
+                        onInbox = onInbox,
+                        onDesk = onDesk,
+                    )
+                } else {
+                    ConversationList(
+                        lines = lines,
+                        pcName = pc?.name ?: "PC",
+                        connected = connected,
+                        onAsk = { Remote.ask(it) },
+                        onAskAgain = { Remote.askAgain(it) },
+                        onLoadDraft = { Remote.setDraft(it) },
+                        onSpeak = { Remote.speakLine(it) },
+                    )
+                }
             }
+
+            // 4. Pinned Approval Card
+            AnimatedVisibility(
+                visible = st.awaiting && connected,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                ApprovalCard(st.question, st.ask, st.until)
+            }
+
+            // 5. Live Activity Strip
+            LiveStrip(
+                connected = connected,
+                st = st,
+                liveSteps = liveSteps,
+                talk = talk,
+                mood = mood,
+                level = level,
+                showCompanion = lines.isNotEmpty(),
+            )
+
+            // 6. Clean composer bar + separate Live voice + Mic/Send circle
+            Dock(
+                connected = connected,
+                st = st,
+                talk = talk,
+                level = level,
+                draft = draft,
+                onDraftChange = { Remote.setDraft(it) },
+                onSend = { Remote.ask(it) },
+                onLiveMode = onLiveMode,
+                askMic = askMic,
+            )
         }
-
-        // 4. Pinned Approval Card (never scrolls away)
-        AnimatedVisibility(
-            visible = st.awaiting && connected,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
-        ) {
-            ApprovalCard(st.question, st.ask, st.until)
-        }
-
-        // 5. Live Activity Strip (shown when active, hands-free, busy at desk, or error)
-        LiveStrip(
-            connected = connected,
-            st = st,
-            liveSteps = liveSteps,
-            talk = talk,
-            mood = mood,
-            level = level,
-            showCompanion = lines.isNotEmpty(),
-        )
-
-        // 6. Sleek One-Row Ergonomic Voice + Text Dock
-        Dock(
-            connected = connected,
-            st = st,
-            talk = talk,
-            level = level,
-            draft = draft,
-            onDraftChange = { Remote.setDraft(it) },
-            onSend = { Remote.ask(it) },
-            askMic = askMic,
-        )
     }
 
     if (showControls) {
@@ -362,144 +387,139 @@ private fun TopBar(
     st: AurenState,
     mood: Mood,
     level: Float,
-    showMiniVisor: Boolean,
+    showFresh: Boolean,
+    hasScreenCap: Boolean,
     blindfold: Boolean,
-    readAloud: Boolean,
     unread: Int,
     updateAvailable: Boolean,
     onDesk: () -> Unit,
+    onWatchScreen: () -> Unit,
     onControls: () -> Unit,
     onInbox: () -> Unit,
     onSettings: () -> Unit,
 ) {
+    val connected = link.kind == LinkKind.CONNECTED
     val (dot, label) = when (link.kind) {
         LinkKind.CONNECTED -> (if (st.blindfold) Au.Holo else Au.Green) to "$pcName · ${link.via.lowercase()}"
-        LinkKind.CONNECTING -> Au.Holo to "connecting"
+        LinkKind.CONNECTING -> Au.Holo to "connecting…"
         LinkKind.UNREACHABLE -> Au.Red to "$pcName offline"
         LinkKind.SERVER_OFF -> Au.Red to "auren off"
         LinkKind.REVOKED -> Au.Red to "unpaired"
         LinkKind.UNPAIRED -> Au.Faint to "not paired"
     }
 
-    // One frosted capsule: who and where on the left, brain / inbox / settings on the right.
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 6.dp)
-            .auSurface(RoundedCornerShape(50), Au.Glass.copy(alpha = 0.78f))
-            .padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(Modifier.fillMaxWidth().background(Au.Glass)) {
         Row(
             Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(50))
-                .clickable(onClick = onDesk)
-                .semantics { role = Role.Button; contentDescription = "Open Desk Hub, $label" }
-                .padding(end = 6.dp),
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
+            Row(
                 Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(Brush.radialGradient(listOf(mood.tint().copy(alpha = 0.22f), Au.Night.copy(alpha = 0.6f)))),
-                contentAlignment = Alignment.Center,
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onDesk)
+                    .semantics { role = Role.Button; contentDescription = "Open Desk Hub, $label" }
+                    .padding(vertical = 2.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (showMiniVisor) {
-                    MiniVisor(mood, level, Modifier.size(34.dp), blindfold = blindfold)
-                } else {
-                    Text("A", color = Au.Gold, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(Au.Raised),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MiniVisor(mood, level, Modifier.size(30.dp), blindfold = blindfold)
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f, fill = false)) {
+                    Text(
+                        "Auren",
+                        color = Au.Text,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            label,
+                            color = Au.Muted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.width(9.dp))
-            Column(Modifier.weight(1f, fill = false)) {
-                Caps("Auren", Au.Gold, size = 10)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    GlowDot(dot, size = 10.dp)
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        label,
-                        color = Au.Dim,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+
+            if (hasScreenCap) {
+                IconButton(
+                    onClick = onWatchScreen,
+                    enabled = connected && !st.blindfold,
+                    modifier = Modifier.size(width = 38.dp, height = 44.dp),
+                ) {
+                    Icon(
+                        AuIcons.ScreenShare,
+                        "Watch PC screen",
+                        tint = if (connected && !st.blindfold) Au.Text else Au.Faint,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
-        }
 
-        // Quick Brain & Voice controls pill
-        Surface(
-            onClick = onControls,
-            shape = RoundedCornerShape(50),
-            color = Au.Interactive.copy(alpha = 0.8f),
-            modifier = Modifier.padding(end = 2.dp),
-        ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    if (readAloud) AuIcons.Speaker else AuIcons.Tune,
-                    contentDescription = "Quick controls",
-                    tint = if (readAloud) Au.Gold else Au.Dim,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    brainBadgeLabel(st),
-                    color = Au.Text,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 96.dp),
-                )
+            if (showFresh) {
+                IconButton(
+                    onClick = { Remote.forget() },
+                    enabled = connected,
+                    modifier = Modifier.size(width = 38.dp, height = 44.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        "Fresh conversation",
+                        tint = if (connected) Au.Dim else Au.Faint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
-        }
 
-        if (showMiniVisor) {
-            IconButton(
-                onClick = { Remote.forget() },
-                enabled = link.kind == LinkKind.CONNECTED,
-                modifier = Modifier.size(38.dp),
-            ) {
+            IconButton(onClick = onControls, modifier = Modifier.size(width = 38.dp, height = 44.dp)) {
                 Icon(
-                    Icons.Filled.Refresh,
-                    "Fresh conversation",
-                    tint = if (link.kind == LinkKind.CONNECTED) Au.Dim else Au.Faint,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-        }
-
-        IconButton(onClick = onInbox, modifier = Modifier.size(38.dp)) {
-            BadgedBox(
-                badge = {
-                    if (unread > 0) Badge(containerColor = Au.Gold, contentColor = Au.Ink) {
-                        Text(if (unread > 99) "99+" else "$unread", fontWeight = FontWeight.Bold)
-                    }
-                },
-            ) {
-                Icon(Icons.Filled.Email, "Inbox", tint = if (unread > 0) Au.Text else Au.Dim, modifier = Modifier.size(20.dp))
-            }
-        }
-
-        IconButton(onClick = onSettings, modifier = Modifier.size(38.dp)) {
-            BadgedBox(
-                badge = {
-                    if (updateAvailable) Badge(Modifier.size(8.dp), containerColor = Au.Gold)
-                },
-            ) {
-                Icon(
-                    Icons.Filled.Settings,
-                    if (updateAvailable) "Settings, update ready" else "Settings",
+                    AuIcons.Tune,
+                    "Quick controls",
                     tint = Au.Dim,
                     modifier = Modifier.size(20.dp),
                 )
             }
+
+            IconButton(onClick = onInbox, modifier = Modifier.size(width = 38.dp, height = 44.dp)) {
+                BadgedBox(
+                    badge = {
+                        if (unread > 0) Badge(containerColor = Au.Accent, contentColor = Color.White) {
+                            Text(if (unread > 99) "99+" else "$unread", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                ) {
+                    Icon(Icons.Filled.Email, "Inbox", tint = if (unread > 0) Au.Text else Au.Dim, modifier = Modifier.size(20.dp))
+                }
+            }
+
+            IconButton(onClick = onSettings, modifier = Modifier.size(width = 38.dp, height = 44.dp)) {
+                BadgedBox(
+                    badge = {
+                        if (updateAvailable) Badge(Modifier.size(8.dp), containerColor = Au.CobaltLight)
+                    },
+                ) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        if (updateAvailable) "Settings, update ready" else "Settings",
+                        tint = Au.Dim,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = Au.Edge)
     }
 }
 
@@ -525,13 +545,13 @@ private fun LinkCard(pcName: String, link: Link, onPairAgain: () -> Unit) {
         Text(body, color = Au.Dim, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 3.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (link.kind) {
-                LinkKind.UNREACHABLE -> GoldButton("Open Tailscale", minHeight = 38.dp) {
+                LinkKind.UNREACHABLE -> CobaltButton("Open Tailscale", minHeight = 38.dp) {
                     val i = ctx.packageManager.getLaunchIntentForPackage("com.tailscale.ipn")
                         ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.tailscale.ipn"))
                     runCatching { ctx.startActivity(i) }
                         .onFailure { Remote.say("Install Tailscale from your app store") }
                 }
-                LinkKind.REVOKED -> GoldButton("Pair again", minHeight = 38.dp, onClick = onPairAgain)
+                LinkKind.REVOKED -> CobaltButton("Pair again", minHeight = 38.dp, onClick = onPairAgain)
                 else -> Unit
             }
             if (link.kind != LinkKind.REVOKED) {
@@ -549,18 +569,18 @@ private fun HeroEmptyState(
     level: Float,
     st: AurenState,
     desk: app.auren.phone.DeskSnapshot?,
+    hasScreenCap: Boolean,
     connected: Boolean,
     talkOpening: Boolean,
     unread: Int,
     recentAsks: List<String>,
     onAsk: (String) -> Unit,
     onLoadDraft: (String) -> Unit,
-    onHandsFree: () -> Unit,
+    onLiveMode: () -> Unit,
+    onWatchScreen: () -> Unit,
     onInbox: () -> Unit,
     onDesk: () -> Unit,
 ) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val greeting = remember {
         when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
@@ -578,90 +598,109 @@ private fun HeroEmptyState(
         st.state == "idle" -> "ready"
         else -> st.state
     }
-    val stateColor = when {
+    val stateDotColor = when {
         !connected -> Au.Muted
+        st.awaiting -> Au.Gold
         st.state == "listening" || st.blindfold -> Au.Holo
         st.state == "error" -> Au.Red
-        st.state == "idle" -> Au.Gold
-        else -> Au.Gold
+        st.state == "idle" -> Au.Green
+        else -> Au.Holo
+    }
+    val stateTextColor = when {
+        !connected -> Au.Muted
+        st.awaiting -> Au.Gold
+        st.state == "listening" || st.blindfold -> Au.Holo
+        st.state == "error" -> Au.Red
+        else -> Au.Dim
     }
 
-    Column(
-        Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // The stage: Auren floating over a lit hologram pad, centred in whatever room the screen has.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compact = maxHeight < 580.dp
         Column(
-            Modifier.fillMaxWidth().weight(1f),
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = maxHeight)
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            HeroStage(mood = mood, level = level, blindfold = blindfold, connected = connected)
-            StatusPill(
-                label = stateWord,
-                dotColor = stateColor,
-                textColor = stateColor,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            Text(
-                if (connected) greeting else "Waiting for your PC",
-                style = MaterialTheme.typography.displaySmall,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 14.dp),
-            )
-            Text(
-                if (connected) "Ask anything, hold the orb to talk, or tap a quick action." else "Auren wakes up as soon as the link is back.",
-                color = Au.Dim,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 6.dp, start = 24.dp, end = 24.dp),
-            )
-            if (connected && (desk != null || st.awaiting)) {
-                val activeJobs = desk?.jobs?.count { it.status.lowercase() in setOf("working", "running", "blocked") } ?: 0
-                val remCount = desk?.reminders?.size ?: 0
-                val factCount = if (desk?.memory?.enabled == true) desk.memory.facts else null
-                FlowRow(
-                    Modifier.padding(top = 14.dp, start = 8.dp, end = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (st.awaiting) {
-                        GlanceChip("Needs approval", Au.Gold, onDesk)
-                    }
-                    if (activeJobs > 0) {
-                        GlanceChip("$activeJobs active ${if (activeJobs == 1) "job" else "jobs"}", Au.Holo, onDesk)
-                    }
-                    if (remCount > 0) {
-                        GlanceChip("$remCount ${if (remCount == 1) "reminder" else "reminders"}", Au.Gold, onDesk)
-                    }
-                    if (factCount != null) {
-                        GlanceChip("$factCount ${if (factCount == 1) "memory" else "memories"}", Au.CobaltLight, onDesk)
-                    } else if (desk?.jobsAvailable == true && activeJobs == 0) {
-                        GlanceChip("Agents idle", Au.Green, onDesk)
-                    }
-                    if (desk != null && desk.routines.isNotEmpty()) {
-                        GlanceChip(
-                            "${desk.routines.size} ${if (desk.routines.size == 1) "routine" else "routines"}",
-                            Au.Dim,
-                            onDesk,
-                        )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = if (compact) 8.dp else 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                HeroStage(mood = mood, level = level, blindfold = blindfold, connected = connected, compact = compact)
+                StatusPill(
+                    label = stateWord,
+                    dotColor = stateDotColor,
+                    textColor = stateTextColor,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(
+                    if (connected) greeting else "Waiting for your PC",
+                    style = MaterialTheme.typography.displaySmall,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = if (compact) 8.dp else 14.dp),
+                )
+                if (!compact || !connected) {
+                    Text(
+                        if (connected) "Type, hold the mic to talk, or tap Live for hands-free." else "Auren wakes up as soon as the link is back.",
+                        color = Au.Dim,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 6.dp, start = 24.dp, end = 24.dp),
+                    )
+                }
+                if (connected && (desk != null || st.awaiting)) {
+                    val activeJobs = desk?.jobs?.count { it.status.lowercase() in setOf("working", "running", "blocked") } ?: 0
+                    val remCount = desk?.reminders?.size ?: 0
+                    val factCount = if (desk?.memory?.enabled == true) desk.memory.facts else null
+                    FlowRow(
+                        Modifier.padding(top = 12.dp, start = 8.dp, end = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (st.awaiting) {
+                            GlanceChip("Needs approval", Au.Gold, onDesk)
+                        }
+                        if (activeJobs > 0) {
+                            GlanceChip("$activeJobs active ${if (activeJobs == 1) "job" else "jobs"}", Au.Holo, onDesk)
+                        }
+                        if (remCount > 0) {
+                            GlanceChip("$remCount ${if (remCount == 1) "reminder" else "reminders"}", Au.CobaltLight, onDesk)
+                        }
+                        if (factCount != null) {
+                            GlanceChip("$factCount ${if (factCount == 1) "memory" else "memories"}", Au.CobaltLight, onDesk)
+                        } else if (desk?.jobsAvailable == true && activeJobs == 0) {
+                            GlanceChip("Agents idle", Au.Green, onDesk)
+                        }
+                        if (desk != null && desk.routines.isNotEmpty()) {
+                            GlanceChip(
+                                "${desk.routines.size} ${if (desk.routines.size == 1) "routine" else "routines"}",
+                                Au.Dim,
+                                onDesk,
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Actionable starter deck
-        Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (unread > 0) {
-                GlassCard(
-                    modifier = Modifier.clip(RoundedCornerShape(20.dp)).clickable(onClick = onInbox),
-                    background = Au.Raised,
-                    borderTop = Au.Gold.copy(alpha = 0.7f),
-                    padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconWell(Icons.Filled.Email, Au.Gold, size = 34.dp)
+            // Actionable starter deck
+            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (unread > 0) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Au.Raised)
+                            .clickable(onClick = onInbox)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconWell(Icons.Filled.Email, Au.Accent, size = 34.dp)
                         Text(
                             "$unread new ${if (unread == 1) "item" else "items"} in Inbox from your PC",
                             color = Au.Text,
@@ -669,93 +708,114 @@ private fun HeroEmptyState(
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f).padding(start = 12.dp),
                         )
-                        Caps("Open", Au.Gold, size = 10)
+                        Caps("Open", Au.CobaltLight, size = 10)
                     }
                 }
-            }
 
-            // 2x2 Action Grid
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StarterCard(
-                    title = "Brief me",
-                    subtitle = "Reminders & desk summary",
-                    icon = AuIcons.Spark,
-                    tint = Au.Gold,
-                    enabled = connected,
-                    modifier = Modifier.weight(1f),
+                // Balanced Action Grid
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onAsk("Brief me")
+                    StarterCard(
+                        title = "Brief me",
+                        subtitle = "Reminders & desk summary",
+                        icon = AuIcons.Spark,
+                        tint = Au.CobaltLight,
+                        enabled = connected,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAsk("Brief me")
+                    }
+                    StarterCard(
+                        title = "Live voice",
+                        subtitle = "Hands-free mascot mode",
+                        icon = AuIcons.Wave,
+                        tint = Au.Holo,
+                        enabled = connected,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onLiveMode()
+                    }
                 }
-                StarterCard(
-                    title = "Desk Hub",
-                    subtitle = "Jobs, routines & memory",
-                    icon = AuIcons.Terminal,
-                    tint = Au.CobaltLight,
-                    enabled = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = onDesk,
-                )
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StarterCard(
-                    title = "Hands-free",
-                    subtitle = "Continuous voice turns",
-                    icon = AuIcons.Wave,
-                    tint = Au.Holo,
-                    enabled = connected,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onHandsFree()
-                }
-                StarterCard(
-                    title = "Send clipboard",
-                    subtitle = "Copied text to desk",
-                    icon = AuIcons.Paste,
-                    tint = Au.Green,
-                    enabled = connected,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    val clip = ctx.getSystemService(ClipboardManager::class.java)
-                        ?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty().trim()
-                    if (clip.isEmpty()) {
-                        Remote.say("Phone clipboard is empty")
-                    } else {
-                        scope.launch {
-                            val res = Remote.share(Remote.newId(), "text", "clipboard", clip, "")
-                            Remote.say(if (res == "ok") "Sent to PC clipboard" else res.removePrefix("error: "))
+                if (hasScreenCap) {
+                    Row(
+                        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StarterCard(
+                            title = "Watch screen",
+                            subtitle = "Live PC view + voice",
+                            icon = AuIcons.ScreenShare,
+                            tint = Au.Accent,
+                            enabled = connected && !st.blindfold,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        ) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onWatchScreen()
                         }
+                        StarterCard(
+                            title = "Desk Hub",
+                            subtitle = "Jobs, routines & memory",
+                            icon = AuIcons.Terminal,
+                            tint = Au.CobaltLight,
+                            enabled = true,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            onClick = onDesk,
+                        )
+                    }
+                } else {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Au.Raised)
+                            .clickable(onClick = onDesk)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconWell(AuIcons.Terminal, Au.CobaltLight, size = 34.dp)
+                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                            Text("Desk Hub", color = Au.Text, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                            Text("Jobs, routines & memory", color = Au.Muted, fontSize = 12.sp)
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Au.Muted, modifier = Modifier.size(18.dp))
                     }
                 }
-            }
 
-            if (recentAsks.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    recentAsks.take(3).forEach { prompt ->
-                        AssistChip(
-                            onClick = { onLoadDraft(prompt) },
-                            enabled = connected,
-                            leadingIcon = {
-                                Icon(AuIcons.ArrowDown, null, tint = Au.Muted, modifier = Modifier.size(12.dp).graphicsLayer { rotationZ = 135f })
-                            },
-                            label = {
+                if (recentAsks.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        recentAsks.take(2).forEach { prompt ->
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Au.Raised)
+                                    .clickable(enabled = connected) { onLoadDraft(prompt) }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    AuIcons.ArrowDown,
+                                    null,
+                                    tint = Au.Muted,
+                                    modifier = Modifier.size(12.dp).graphicsLayer { rotationZ = 135f },
+                                )
+                                Spacer(Modifier.width(6.dp))
                                 Text(
                                     prompt,
                                     color = if (connected) Au.Dim else Au.Faint,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 220.dp),
+                                    modifier = Modifier.widthIn(max = 200.dp),
                                 )
-                            },
-                            shape = RoundedCornerShape(50),
-                            colors = AssistChipDefaults.assistChipColors(containerColor = Au.Glass.copy(alpha = 0.8f)),
-                            border = BorderStroke(1.dp, Au.Edge),
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -764,40 +824,16 @@ private fun HeroEmptyState(
 }
 
 /**
- * The hero: the full desktop Auren over a hologram pad. The pad and the halo behind him take the mood's colour,
- * so the whole stage reads at a glance: cobalt idle, cyan listening, gold busy, red broken, dark offline.
+ * The hero: the full desktop Auren mascot centered on the night canvas.
  */
 @Composable
-private fun HeroStage(mood: Mood, level: Float, blindfold: Boolean, connected: Boolean) {
-    val tint by animateColorAsState(mood.tint(), tween(700), label = "stageTint")
-    val on by animateFloatAsState(if (connected) 1f else 0.35f, tween(700), label = "stageOn")
-    val clock = rememberInfiniteTransition(label = "pad")
-    val sweep by clock.animateFloat(0f, 1f, infiniteRepeatable(tween(3600, easing = LinearEasing)), label = "sweep")
-    Box(Modifier.size(width = 320.dp, height = 260.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val cx = size.width / 2
-            // a halo behind him
-            drawCircle(
-                Brush.radialGradient(listOf(tint.copy(alpha = 0.26f * on), tint.copy(alpha = 0.06f * on), Color.Transparent), Offset(cx, size.height * 0.42f), size.width * 0.48f),
-                size.width * 0.48f, Offset(cx, size.height * 0.42f),
-            )
-            // the hologram pad under him: a lit ellipse, two rings, and a slow sweep of light around the rim
-            val padY = size.height * 0.93f
-            val pw = size.width * 0.56f
-            val ph = pw * 0.2f
-            drawOval(
-                Brush.radialGradient(listOf(tint.copy(alpha = 0.34f * on), Color.Transparent), Offset(cx, padY), pw / 2),
-                Offset(cx - pw / 2, padY - ph / 2), Size(pw, ph),
-            )
-            drawOval(tint.copy(alpha = 0.32f * on), Offset(cx - pw * 0.42f, padY - ph * 0.42f), Size(pw * 0.84f, ph * 0.84f), style = Stroke(1.2.dp.toPx()))
-            drawOval(tint.copy(alpha = 0.16f * on), Offset(cx - pw * 0.28f, padY - ph * 0.28f), Size(pw * 0.56f, ph * 0.56f), style = Stroke(1.dp.toPx()))
-            drawArc(
-                tint.copy(alpha = 0.75f * on), sweep * 360f, 60f, false,
-                Offset(cx - pw * 0.42f, padY - ph * 0.42f), Size(pw * 0.84f, ph * 0.84f),
-                style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
-            )
-        }
-        Visor(mood, level, Modifier.fillMaxSize(), framing = Framing.COMPANION, blindfold = blindfold)
+private fun HeroStage(mood: Mood, level: Float, blindfold: Boolean, connected: Boolean, compact: Boolean = false) {
+    val alpha by animateFloatAsState(if (connected) 1f else 0.45f, tween(500), label = "stageOn")
+    Box(
+        Modifier.size(width = if (compact) 174.dp else 214.dp, height = if (compact) 150.dp else 184.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Visor(mood, level, Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha }, framing = Framing.COMPANION, blindfold = blindfold)
     }
 }
 
@@ -806,16 +842,15 @@ private fun GlanceChip(label: String, tint: Color, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        color = tint.copy(alpha = 0.1f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.18f)),
+        color = Au.Raised,
     ) {
         Row(
-            Modifier.padding(start = 8.dp, end = 11.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.padding(start = 9.dp, end = 11.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlowDot(tint, size = 11.dp)
-            Spacer(Modifier.width(5.dp))
-            Text(label, color = Au.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+            Spacer(Modifier.width(6.dp))
+            Text(label, color = Au.Dim, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }
 }
@@ -830,29 +865,22 @@ private fun StarterCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(22.dp)
     Column(
         modifier
-            .auSurface(shape, if (enabled) Au.Raised.copy(alpha = 0.82f) else Au.Glass.copy(alpha = 0.5f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (enabled) Au.Raised else Au.Glass)
             .clickable(enabled = enabled, onClick = onClick)
-            .drawBehind {
-                // the card catches a little of its icon's colour in the top-left corner
-                if (enabled) drawCircle(
-                    Brush.radialGradient(listOf(tint.copy(alpha = 0.16f), Color.Transparent), Offset(0f, 0f), size.width * 0.7f),
-                    size.width * 0.7f, Offset(0f, 0f),
-                )
-            }
             .padding(14.dp),
     ) {
-        IconWell(icon, tint, size = 38.dp, enabled = enabled)
+        IconWell(icon, tint, size = 34.dp, enabled = enabled)
         Text(
             title,
             color = if (enabled) Au.Text else Au.Faint,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 12.dp),
+            modifier = Modifier.padding(top = 10.dp),
         )
         Text(
             subtitle,
@@ -923,51 +951,68 @@ private fun ConversationList(
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             state = listState,
-            contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp),
         ) {
             itemsIndexed(lines, key = { _, line -> line.id }) { idx, line ->
                 val prev = lines.getOrNull(idx - 1)
                 val showTimeHeader = prev == null || (line.at > 0 && prev.at > 0 && line.at - prev.at > 5 * 60_000L)
+                val firstInGroup = prev == null || prev.who != line.who || showTimeHeader || prev.who == Who.NOTE
+                val topSpace = when {
+                    idx == 0 -> 0.dp
+                    showTimeHeader -> 4.dp
+                    firstInGroup -> 8.dp
+                    else -> 2.dp
+                }
                 if (showTimeHeader && line.at > 0) {
                     val label = remember(line.at) {
                         DateFormat.getTimeFormat(ctx).format(Date(line.at))
                     }
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f).height(1.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, Au.EdgeBright))))
-                        Caps(label, Au.Muted, size = 9, modifier = Modifier.padding(horizontal = 10.dp))
-                        Box(Modifier.weight(1f).height(1.dp).background(Brush.horizontalGradient(listOf(Au.EdgeBright, Color.Transparent))))
+                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            label,
+                            color = Au.Muted,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Au.Glass)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
                     }
                 }
 
-                when (line.who) {
-                    Who.YOU -> UserBubble(
-                        line = line,
-                        pcName = pcName,
-                        connected = connected,
-                        onCopy = { copyText(ctx, line.text) },
-                        onReuse = { onLoadDraft(line.text) },
-                        onAskAgain = { onAskAgain(line.id) },
-                    )
-                    Who.AUREN -> {
-                        val reqId = line.id.removePrefix("r-")
-                        val prevPrompt = remember(lines, idx, reqId) {
-                            lines.find { it.id == reqId && it.who == Who.YOU }?.text
-                                ?: (idx - 1 downTo 0).firstNotNullOfOrNull { k ->
-                                    lines[k].takeIf { it.who == Who.YOU }?.text
-                                }
-                        }
-                        AurenReplyCard(
+                Box(Modifier.padding(top = if (showTimeHeader && line.at > 0) 0.dp else topSpace)) {
+                    when (line.who) {
+                        Who.YOU -> UserBubble(
                             line = line,
-                            showActions = line.id == latestAurenId,
+                            pcName = pcName,
                             connected = connected,
+                            tail = firstInGroup,
                             onCopy = { copyText(ctx, line.text) },
-                            onSpeak = { onSpeak(line.text) },
-                            onRetry = prevPrompt?.let { p -> { onAsk(p) } },
-                            onShare = { shareText(ctx, line.text) },
+                            onReuse = { onLoadDraft(line.text) },
+                            onAskAgain = { onAskAgain(line.id) },
                         )
+                        Who.AUREN -> {
+                            val reqId = line.id.removePrefix("r-")
+                            val prevPrompt = remember(lines, idx, reqId) {
+                                lines.find { it.id == reqId && it.who == Who.YOU }?.text
+                                    ?: (idx - 1 downTo 0).firstNotNullOfOrNull { k ->
+                                        lines[k].takeIf { it.who == Who.YOU }?.text
+                                    }
+                            }
+                            AurenReplyCard(
+                                line = line,
+                                showActions = line.id == latestAurenId,
+                                connected = connected,
+                                tail = firstInGroup,
+                                onCopy = { copyText(ctx, line.text) },
+                                onSpeak = { onSpeak(line.text) },
+                                onRetry = prevPrompt?.let { p -> { onAsk(p) } },
+                                onShare = { shareText(ctx, line.text) },
+                            )
+                        }
+                        Who.NOTE -> NotePill(line.text)
                     }
-                    Who.NOTE -> NotePill(line.text)
                 }
             }
         }
@@ -982,20 +1027,54 @@ private fun ConversationList(
                     },
                     shape = RoundedCornerShape(50),
                     color = Au.Overlay,
-                    border = BorderStroke(1.dp, Au.Gold.copy(alpha = 0.55f)),
                     shadowElevation = 6.dp,
                 ) {
                     Row(
                         Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(AuIcons.ArrowDown, null, tint = Au.Gold, modifier = Modifier.size(14.dp))
+                        Icon(AuIcons.ArrowDown, null, tint = Au.CobaltLight, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(5.dp))
-                        Caps("New reply", Au.Gold, size = 10)
+                        Caps("New reply", Au.CobaltLight, size = 10)
                     }
                 }
             }
         }
+    }
+}
+
+/** Speech bubble shape with a crisp top-corner tail on group starts; reserves the tail strip on all bubbles for flush edges. */
+private class BubbleShape(private val outgoing: Boolean, private val tail: Boolean) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val r = with(density) { 12.dp.toPx() }.coerceAtMost(minOf(size.width, size.height) / 2f)
+        val tw = with(density) { 7.dp.toPx() }
+        val th = with(density) { 10.dp.toPx() }.coerceAtMost(size.height * 0.65f)
+        val tip = with(density) { 2.dp.toPx() }
+        val k = 0.5523f * r
+        val w = size.width
+        val h = size.height
+        val endSide = (layoutDirection == LayoutDirection.Ltr) == outgoing
+        fun x(v: Float) = if (endSide) v else w - v
+        val b = (w - tw).coerceAtLeast(r * 2f)
+        val p = Path().apply {
+            moveTo(x(r), 0f)
+            if (tail) {
+                lineTo(x(w - tip), 0f)
+                quadraticTo(x(w), 0f, x(w - tip * 0.8f), tip * 1.2f)
+                quadraticTo(x(b + tw * 0.25f), th * 0.6f, x(b), th)
+            } else {
+                lineTo(x(b - r), 0f)
+                cubicTo(x(b - r + k), 0f, x(b), r - k, x(b), r)
+            }
+            lineTo(x(b), h - r)
+            cubicTo(x(b), h - r + k, x(b - r + k), h, x(b - r), h)
+            lineTo(x(r), h)
+            cubicTo(x(r - k), h, x(0f), h - r + k, x(0f), h - r)
+            lineTo(x(0f), r)
+            cubicTo(x(0f), r - k, x(r - k), 0f, x(r), 0f)
+            close()
+        }
+        return Outline.Generic(p)
     }
 }
 
@@ -1005,42 +1084,57 @@ private fun UserBubble(
     line: Line,
     pcName: String,
     connected: Boolean,
+    tail: Boolean,
     onCopy: () -> Unit,
     onReuse: () -> Unit,
     onAskAgain: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     var expandLiveSteps by remember { mutableStateOf(false) }
-    val bubble = RoundedCornerShape(22.dp, 22.dp, 6.dp, 22.dp)
-    Column(Modifier.fillMaxWidth().padding(start = 40.dp), horizontalAlignment = Alignment.End) {
+    val ctx = LocalContext.current
+    val bubble = remember(tail) { BubbleShape(outgoing = true, tail = tail) }
+    val timeLabel = remember(line.at) {
+        if (line.at > 0) DateFormat.getTimeFormat(ctx).format(Date(line.at)) else ""
+    }
+    Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End) {
         Box {
             Column(
                 Modifier
                     .widthIn(max = 310.dp)
                     .clip(bubble)
-                    .background(Brush.verticalGradient(listOf(Color(0xFF213761), Color(0xFF172848))))
-                    .drawBehind {
-                        // a cool specular rim along the top edge, like the PC's glass panels
-                        drawRect(
-                            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.Transparent), 0f, 18.dp.toPx()),
-                        )
-                    }
+                    .background(Au.BubbleYou)
                     .then(
-                        if (line.delivery == Delivery.UNKNOWN) Modifier.border(1.dp, Au.Gold.copy(alpha = 0.6f), bubble)
+                        if (line.delivery == Delivery.UNKNOWN) Modifier.border(1.dp, Au.Gold.copy(alpha = 0.65f), bubble)
                         else Modifier,
                     )
                     .combinedClickable(
                         onClick = {},
                         onLongClick = { menu = true },
                     )
-                    .padding(horizontal = 15.dp, vertical = 11.dp),
+                    .padding(start = 11.dp, end = 18.dp, top = 6.dp, bottom = 5.dp),
             ) {
-                Text(
-                    line.text,
-                    color = if (line.waiting) Au.Dim else Au.Text,
+                val bodyStyle = TextStyle(
+                    color = if (line.waiting) Au.Text.copy(alpha = 0.88f) else Au.Text,
                     fontSize = 15.sp,
-                    lineHeight = 21.sp,
+                    lineHeight = 20.5.sp,
                 )
+                if (timeLabel.isNotEmpty()) {
+                    BubbleText(
+                        text = AnnotatedString(line.text),
+                        meta = {
+                            Text(
+                                timeLabel,
+                                color = Au.TimeYou,
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
+                        },
+                        style = bodyStyle,
+                    )
+                } else {
+                    Text(line.text, style = bodyStyle)
+                }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Au.Overlay) {
                 DropdownMenuItem(text = { Text("Copy", color = Au.Text) }, onClick = { menu = false; onCopy() })
@@ -1052,7 +1146,7 @@ private fun UserBubble(
         when {
             line.delivery == Delivery.UNKNOWN -> {
                 Row(
-                    Modifier.padding(top = 5.dp),
+                    Modifier.padding(top = 5.dp, end = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1071,20 +1165,20 @@ private fun UserBubble(
             line.waiting -> {
                 val activeStep = line.steps.lastOrNull()
                 if (activeStep != null) {
-                    Column(Modifier.padding(top = 6.dp), horizontalAlignment = Alignment.End) {
+                    Column(Modifier.padding(top = 6.dp, end = 7.dp), horizontalAlignment = Alignment.End) {
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Au.Gold.copy(alpha = 0.10f))
+                                .background(Au.Holo.copy(alpha = 0.12f))
                                 .clickable { expandLiveSteps = !expandLiveSteps }
                                 .padding(start = 9.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            PulsingDot(Au.Gold, size = 6.dp)
+                            PulsingDot(Au.Holo, size = 6.dp)
                             Spacer(Modifier.width(7.dp))
                             Text(
                                 "${activeStep.label.ifBlank { activeStep.tool }} · ${line.steps.size}",
-                                color = Au.Text.copy(alpha = 0.85f),
+                                color = Au.Text.copy(alpha = 0.88f),
                                 fontSize = 11.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1095,7 +1189,7 @@ private fun UserBubble(
                                 if (expandLiveSteps) Icons.Filled.KeyboardArrowDown
                                 else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 null,
-                                tint = Au.Gold.copy(alpha = 0.8f),
+                                tint = Au.Holo.copy(alpha = 0.85f),
                                 modifier = Modifier.size(14.dp),
                             )
                         }
@@ -1106,14 +1200,14 @@ private fun UserBubble(
                                 modifier = Modifier
                                     .padding(top = 6.dp)
                                     .widthIn(max = 310.dp)
-                                    .auSurface(RoundedCornerShape(16.dp), Au.Glass.copy(alpha = 0.9f))
+                                    .auSurface(RoundedCornerShape(16.dp), Au.Glass)
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                         }
                     }
                 } else {
-                    Row(Modifier.padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        PulsingDot(if (connected) Au.Gold else Au.Muted, size = 6.dp)
+                    Row(Modifier.padding(top = 5.dp, end = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PulsingDot(if (connected) Au.Holo else Au.Muted, size = 6.dp)
                         Spacer(Modifier.width(6.dp))
                         Text(
                             when {
@@ -1131,7 +1225,7 @@ private fun UserBubble(
     }
 }
 
-/** Tool steps as a vertical timeline: gold nodes joined by a rail; the newest node pulses while live. */
+/** Tool steps as a vertical timeline: holo/cobalt nodes joined by a rail; the newest node pulses while live. */
 @Composable
 private fun StepTimeline(steps: List<ActivityStep>, live: Boolean, modifier: Modifier = Modifier) {
     Column(modifier) {
@@ -1140,17 +1234,16 @@ private fun StepTimeline(steps: List<ActivityStep>, live: Boolean, modifier: Mod
             val last = i == steps.lastIndex
             Row(
                 Modifier.drawBehind {
-                    // the rail runs through the node column (7dp in), joining this node to its neighbours
                     val x = 7.dp.toPx()
                     val nodeY = 11.dp.toPx()
-                    val rail = Au.Gold.copy(alpha = 0.28f)
+                    val rail = Au.CobaltLight.copy(alpha = 0.28f)
                     if (!first) drawLine(rail, Offset(x, 0f), Offset(x, nodeY), 2.dp.toPx())
                     if (!last) drawLine(rail, Offset(x, nodeY), Offset(x, size.height), 2.dp.toPx())
                 },
             ) {
                 Box(Modifier.width(14.dp).height(22.dp), contentAlignment = Alignment.Center) {
-                    if (last && live) PulsingDot(Au.Gold, size = 9.dp)
-                    else Box(Modifier.size(7.dp).clip(CircleShape).background(if (last) Au.Gold else Color(0xFF8A6A2C)))
+                    if (last && live) PulsingDot(Au.Holo, size = 9.dp)
+                    else Box(Modifier.size(7.dp).clip(CircleShape).background(if (last) Au.CobaltLight else Au.Faint))
                 }
                 Spacer(Modifier.width(9.dp))
                 Text(
@@ -1171,6 +1264,7 @@ private fun AurenReplyCard(
     line: Line,
     showActions: Boolean,
     connected: Boolean,
+    tail: Boolean,
     onCopy: () -> Unit,
     onSpeak: () -> Unit,
     onRetry: (() -> Unit)?,
@@ -1178,84 +1272,75 @@ private fun AurenReplyCard(
 ) {
     var expandedSteps by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    var showBar by remember(showActions) { mutableStateOf(showActions) }
+    var showBar by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
-    val shape = RoundedCornerShape(6.dp, 22.dp, 22.dp, 22.dp)
+    val shape = remember(tail) { BubbleShape(outgoing = false, tail = tail) }
+    val timeLabel = remember(line.at) {
+        if (line.at > 0) DateFormat.getTimeFormat(ctx).format(Date(line.at)) else ""
+    }
 
-    Column(Modifier.fillMaxWidth().padding(end = 12.dp)) {
-        // Byline: who's talking, and how much work went into it
-        Row(Modifier.padding(start = 2.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(Brush.radialGradient(listOf(Au.Gold.copy(alpha = 0.35f), Au.Cobalt.copy(alpha = 0.25f)))),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("A", color = Au.Gold, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-            }
-            Spacer(Modifier.width(7.dp))
-            Caps("Auren", Au.Gold, size = 9)
-            if (line.steps.isNotEmpty()) {
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (expandedSteps) Au.Gold.copy(alpha = 0.14f) else Au.Interactive.copy(alpha = 0.6f))
-                        .clickable { expandedSteps = !expandedSteps }
-                        .padding(start = 8.dp, end = 5.dp, top = 3.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(AuIcons.Terminal, null, tint = Au.Gold, modifier = Modifier.size(11.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Caps(
-                        "${line.steps.size} ${if (line.steps.size == 1) "step" else "steps"}",
-                        if (expandedSteps) Au.Gold else Au.Dim,
-                        size = 9,
-                    )
-                    Icon(
-                        if (expandedSteps) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        null,
-                        tint = Au.Muted,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-        }
-        if (line.steps.isNotEmpty()) {
-            AnimatedVisibility(visible = expandedSteps) {
-                StepTimeline(
-                    line.steps,
-                    live = false,
-                    modifier = Modifier
-                        .padding(start = 8.dp, bottom = 8.dp)
-                        .fillMaxWidth()
-                        .auSurface(RoundedCornerShape(16.dp), Au.Glass.copy(alpha = 0.9f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                )
-            }
-        }
-
+    Column(Modifier.fillMaxWidth().padding(end = 32.dp), horizontalAlignment = Alignment.Start) {
         Box {
-            Row(
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .auSurface(shape, Au.Glass.copy(alpha = 0.72f))
+                    .widthIn(max = 360.dp)
+                    .clip(shape)
+                    .background(Au.Raised)
                     .combinedClickable(
-                        onClick = { if (!showActions) showBar = !showBar },
+                        onClick = { showBar = !showBar },
                         onLongClick = { menu = true },
                     )
-                    .drawBehind {
-                        // the editorial ribbon: gold fading into cobalt down the left edge
-                        drawRect(
-                            Brush.verticalGradient(listOf(Au.Gold, Au.Cobalt.copy(alpha = 0.5f), Color.Transparent)),
-                            topLeft = Offset(0f, 0f),
-                            size = Size(3.dp.toPx(), size.height),
+                    .padding(start = 18.dp, end = 11.dp, top = 6.dp, bottom = 5.dp),
+            ) {
+                if (line.steps.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .padding(bottom = 5.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Au.Interactive.copy(alpha = 0.72f))
+                            .clickable { expandedSteps = !expandedSteps }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${line.steps.size} ${if (line.steps.size == 1) "step" else "steps"}",
+                            color = Au.Muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            if (expandedSteps) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            null,
+                            tint = Au.Muted,
+                            modifier = Modifier.size(14.dp),
                         )
                     }
-                    .padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-            ) {
-                RichText(line.text, Modifier.weight(1f))
+                    AnimatedVisibility(visible = expandedSteps) {
+                        StepTimeline(
+                            line.steps,
+                            live = false,
+                            modifier = Modifier
+                                .padding(bottom = 8.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Au.Glass)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                RichText(
+                    line.text,
+                    trailingMeta = if (timeLabel.isNotEmpty()) ({
+                        Text(
+                            timeLabel,
+                            color = Au.TimeThem,
+                            fontSize = 10.5.sp,
+                            lineHeight = 13.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
+                    }) else null,
+                )
             }
 
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Au.Overlay) {
@@ -1270,9 +1355,9 @@ private fun AurenReplyCard(
 
         AnimatedVisibility(visible = showBar) {
             Row(
-                Modifier.padding(start = 4.dp, top = 6.dp),
+                Modifier.padding(start = 8.dp, top = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 SmallActionIcon(AuIcons.Copy, "Copy", onCopy)
                 SmallActionIcon(AuIcons.Speaker, "Speak aloud", onSpeak)
@@ -1280,14 +1365,6 @@ private fun AurenReplyCard(
                     SmallActionIcon(Icons.Filled.Refresh, "Retry", onRetry)
                 }
                 SmallActionIcon(Icons.Filled.Share, "Share", onShare)
-                if (line.at > 0) {
-                    Text(
-                        DateFormat.getTimeFormat(ctx).format(Date(line.at)),
-                        color = Au.Muted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(start = 6.dp),
-                    )
-                }
             }
         }
     }
@@ -1336,18 +1413,10 @@ private fun ApprovalCard(question: String, ask: String, until: Double) {
     }
 
     GlassCard(
-        modifier = Modifier
-            .padding(top = 6.dp, bottom = 4.dp)
-            .drawBehind {
-                drawCircle(
-                    Brush.radialGradient(listOf(Au.Gold.copy(alpha = 0.16f), Color.Transparent), Offset(size.width * 0.15f, 0f), size.width * 0.6f),
-                    size.width * 0.6f, Offset(size.width * 0.15f, 0f),
-                )
-            },
+        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
         background = Au.Raised,
-        borderTop = Au.Gold.copy(alpha = 0.85f),
-        borderBottom = Au.Gold.copy(alpha = 0.25f),
-        shape = RoundedCornerShape(24.dp),
+        borderTop = Au.Gold.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             MiniVisor(Mood.AWAITING, 0f, Modifier.size(34.dp))
@@ -1400,6 +1469,8 @@ private fun LiveStrip(
     showCompanion: Boolean,
 ) {
     val conversation by Remote.conversation.collectAsStateWithLifecycle()
+    val caps by Remote.caps.collectAsStateWithLifecycle()
+    val hasScreenCap = "screen" in caps
     val speaking by Remote.speaker.speaking.collectAsStateWithLifecycle()
     val visible = connected && (st.active || st.state == "error" || conversation || speaking || talk != null || liveSteps.isNotEmpty())
     var elapsed by remember(st.since, st.state) { mutableLongStateOf(0L) }
@@ -1430,36 +1501,33 @@ private fun LiveStrip(
         val tint = when {
             st.state == "error" -> Au.Red
             st.state == "listening" || conversation || talk != null -> Au.Holo
-            else -> Au.Gold
+            else -> Au.CobaltLight
         }
-        val shape = RoundedCornerShape(if (showCompanion) 24.dp else 18.dp)
         Row(
             Modifier
                 .fillMaxWidth()
                 .padding(top = 4.dp, bottom = 4.dp)
-                .auSurface(shape, Au.Glass.copy(alpha = 0.86f), accent = tint.copy(alpha = 0.45f), accentBottom = tint.copy(alpha = 0.08f))
-                .drawBehind {
-                    // the companion's light spills into the strip
-                    drawCircle(
-                        Brush.radialGradient(listOf(tint.copy(alpha = 0.18f), Color.Transparent), Offset(size.height * 0.6f, size.height / 2), size.height * 1.4f),
-                        size.height * 1.4f, Offset(size.height * 0.6f, size.height / 2),
-                    )
-                }
-                .padding(start = if (showCompanion) 2.dp else 12.dp, end = 6.dp, top = if (showCompanion) 0.dp else 8.dp, bottom = if (showCompanion) 0.dp else 8.dp),
+                .clip(RoundedCornerShape(16.dp))
+                .background(Au.Glass)
+                .padding(start = if (showCompanion) 6.dp else 12.dp, end = 6.dp, top = if (showCompanion) 4.dp else 8.dp, bottom = if (showCompanion) 4.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (showCompanion) {
-                // The live companion: the same Auren as the hero, small, doing what the PC is doing right now.
                 Visor(
                     mood,
                     level,
-                    Modifier.size(64.dp),
+                    Modifier.size(54.dp),
                     framing = Framing.COMPANION,
                     blindfold = st.blindfold,
                 )
-                Spacer(Modifier.width(4.dp))
-                Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                    Caps(mood.label(), tint, size = 10)
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                    Text(
+                        mood.label().replaceFirstChar { it.uppercase() },
+                        color = tint,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                     Text(
                         label,
                         color = if (st.state == "listening") Au.Text else Au.Dim,
@@ -1467,7 +1535,7 @@ private fun LiveStrip(
                         fontStyle = if (st.state == "listening") FontStyle.Italic else FontStyle.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 1.dp),
                     )
                 }
             } else {
@@ -1517,12 +1585,12 @@ private fun Dock(
     draft: String,
     onDraftChange: (String) -> Unit,
     onSend: (String) -> Unit,
+    onLiveMode: () -> Unit,
     askMic: (() -> Unit) -> Unit,
 ) {
     val busy = connected && st.active && st.origin == "desk"
     val stoppable = connected && (talk != null || (st.active && st.origin != "desk") || st.state in setOf("thinking", "working"))
     val speaking by Remote.speaker.speaking.collectAsStateWithLifecycle()
-    val conversation by Remote.conversation.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -1538,118 +1606,114 @@ private fun Dock(
         }
     }
 
-    // The composer: one frosted capsule holding hands-free, the text field and the Talk orb.
-    Box(
+    Row(
         Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 10.dp)
-            .auSurface(RoundedCornerShape(32.dp), Au.Raised.copy(alpha = 0.88f))
-            .padding(5.dp),
+            .padding(top = 6.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (holdingNonHandsFree) {
-                HoldingWaveformBar(level = level, cancelling = slidingToCancel, modifier = Modifier.weight(1f))
-            } else {
-                // Left: 48dp Hands-free icon toggle (never clips text like "HANDS-F")
-                val hfEnabled = connected && (conversation || (talk == null && !busy && !st.active))
-                val hfDesc = if (conversation) "Hands-free on. Tap to turn off." else "Start hands-free voice conversation"
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (conversation) Remote.stopConversation() else askMic { Remote.startConversation() }
-                    },
-                    enabled = hfEnabled,
-                    shape = CircleShape,
-                    color = if (conversation) Au.Holo.copy(alpha = 0.2f) else Au.Interactive.copy(alpha = if (hfEnabled) 0.7f else 0.3f),
-                    border = if (conversation) BorderStroke(1.5.dp, Au.Holo) else null,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .semantics {
-                            contentDescription = hfDesc
-                            stateDescription = if (conversation) "On" else "Off"
-                        },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            AuIcons.Wave,
-                            contentDescription = null,
-                            tint = when {
-                                !hfEnabled -> Au.Faint
-                                conversation -> Au.Holo
-                                else -> Au.Dim
-                            },
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+        if (holdingNonHandsFree) {
+            HoldingWaveformBar(level = level, cancelling = slidingToCancel, modifier = Modifier.weight(1f))
+        } else {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Au.Raised)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (draft.isEmpty()) {
+                    Text("Message Auren", color = Au.Muted, fontSize = 15.sp, maxLines = 1)
                 }
-
-                // Middle: Expanding composer with persisted draft & inline Send icon
-                OutlinedTextField(
+                BasicTextField(
                     value = draft,
                     onValueChange = onDraftChange,
-                    placeholder = { Text("Ask Auren…", color = Au.Muted, fontSize = 14.5.sp) },
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .onPreviewKeyEvent { ev ->
                             if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isShiftPressed && draft.isNotBlank()) {
                                 sendNow()
                                 true
                             } else false
                         },
-                    shape = RoundedCornerShape(25.dp),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                    maxLines = 4,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Au.Text, fontSize = 15.sp, lineHeight = 20.sp),
+                    maxLines = 5,
+                    cursorBrush = SolidColor(Au.Accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { sendNow() }),
-                    trailingIcon = if (draft.isNotBlank()) {
-                        {
-                            IconButton(onClick = sendNow) {
-                                Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Au.Gold)
-                            }
-                        }
-                    } else null,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Au.Gold.copy(alpha = 0.45f),
-                        unfocusedBorderColor = Color.Transparent,
-                        disabledBorderColor = Color.Transparent,
-                        focusedContainerColor = Au.Night.copy(alpha = 0.35f),
-                        unfocusedContainerColor = Color.Transparent,
-                        cursorColor = Au.Gold,
-                        focusedTextColor = Au.Text,
-                        unfocusedTextColor = Au.Text,
-                    ),
                 )
             }
+        }
 
-            // Right: 50dp Talk (kept mounted during hold so pointerInput stays alive) OR Stop when idle-busy
-            if ((stoppable || speaking) && talk == null) {
-                Surface(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (stoppable) Remote.cancel() else Remote.hush()
-                    },
-                    shape = CircleShape,
-                    color = Color.Transparent,
-                    modifier = Modifier.size(52.dp).semantics { contentDescription = "Stop Auren" },
-                ) {
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.radialGradient(listOf(Au.Red.copy(alpha = 0.55f), Au.Red.copy(alpha = 0.22f), Au.Red.copy(alpha = 0.1f))),
-                        ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(AuIcons.Stop, null, tint = Color.White, modifier = Modifier.size(20.dp))
+        // Separate Live voice button beside Mic/Send (hidden while typing, holding mic, or stopping)
+        AnimatedVisibility(
+            visible = draft.isBlank() && !holdingNonHandsFree && !(stoppable || speaking),
+            enter = fadeIn(tween(120)) + expandHorizontally(tween(120)),
+            exit = fadeOut(tween(120)) + shrinkHorizontally(tween(120)),
+        ) {
+            val liveEnabled = connected && !busy
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(if (liveEnabled) Au.Interactive else Au.Interactive.copy(alpha = 0.45f))
+                    .clickable(enabled = liveEnabled) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onLiveMode()
                     }
-                }
-            } else {
-                TalkButton(
-                    enabled = connected && !busy && (talk != null || !st.active),
-                    talk = talk,
-                    level = level,
-                    onSlideCancel = { slidingToCancel = it },
-                    askMic = askMic,
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Live voice mode"
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    AuIcons.Wave,
+                    null,
+                    tint = if (liveEnabled) Au.Holo else Au.Faint,
+                    modifier = Modifier.size(21.dp),
                 )
             }
+        }
+
+        // Primary circular Stop / Send / Hold-to-Talk button in Auren cobalt blue
+        if ((stoppable || speaking) && talk == null) {
+            Surface(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (stoppable) Remote.cancel() else Remote.hush()
+                },
+                shape = CircleShape,
+                color = Au.Red,
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "Stop Auren" },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(AuIcons.Stop, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+        } else if (draft.isNotBlank() && talk == null) {
+            Surface(
+                onClick = sendNow,
+                enabled = true, // offline asks queue cleanly in Remote
+                shape = CircleShape,
+                color = Au.Accent,
+                modifier = Modifier.size(48.dp).semantics { contentDescription = "Send" },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                }
+            }
+        } else {
+            TalkButton(
+                enabled = connected && !busy && (talk != null || !st.active),
+                talk = talk,
+                level = level,
+                onSlideCancel = { slidingToCancel = it },
+                askMic = askMic,
+            )
         }
     }
 }
@@ -1671,14 +1735,12 @@ private fun TalkButton(
     val density = LocalDensity.current
     val cancelThresholdPx = with(density) { 72.dp.toPx() }
     val lv by animateFloatAsState(if (on) level else 0f, tween(90), label = "lv")
-    val onness by animateFloatAsState(if (on) 1f else 0f, tween(220), label = "on")
-    val glow = rememberInfiniteTransition(label = "orb")
-    val breathe by glow.animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing), RepeatMode.Reverse), label = "b")
+    val onness by animateFloatAsState(if (on) 1f else 0f, tween(200), label = "on")
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(52.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .semantics {
                 role = Role.Button
@@ -1747,35 +1809,20 @@ private fun TalkButton(
                 }
             },
     ) {
-        // The Talk orb: a lit gold sphere at rest (breathing faintly), a holo core with voice rings while it hears you.
+        // Clean matte WhatsApp-inspired circular Talk button (no specular cap or neon glare)
         Canvas(Modifier.fillMaxSize()) {
             val r = size.minDimension / 2
-            val c = center
-            if (!enabled && !on) {
-                drawCircle(Au.Interactive.copy(alpha = 0.6f), r)
-                return@Canvas
+            val fill = when {
+                !enabled && !on -> Au.Interactive
+                on -> lerp(Au.Accent, Au.Holo, onness)
+                else -> Au.Accent
             }
-            val body = lerp(Au.Gold, Au.Holo, onness)
-            val deep = lerp(Au.GoldDeep, Color(0xFF1E8FB8), onness)
-            val hi = lerp(Au.Led, Color(0xFFCFF4FF), onness)
-            drawCircle(
-                Brush.radialGradient(listOf(hi, body, deep), Offset(c.x - r * 0.3f, c.y - r * 0.4f), r * 1.5f),
-                r,
-            )
-            // a soft inner glow that breathes at rest and swells with your voice
-            drawCircle(Color.White.copy(alpha = 0.08f + 0.06f * breathe * (1 - onness) + 0.25f * lv), r * (0.45f + 0.4f * lv))
-            if (on) {
-                for (k in 1..2) {
-                    drawCircle(Color.White.copy(alpha = (0.5f - 0.18f * k) * (0.4f + lv)), r * (0.55f + 0.18f * k + 0.2f * lv), style = Stroke(1.5.dp.toPx()))
-                }
+            drawCircle(fill, r)
+            if (on && lv > 0.05f) {
+                drawCircle(Color.White.copy(alpha = 0.18f), r * (0.65f + 0.3f * lv))
             }
-            // specular cap
-            drawOval(
-                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.Transparent), c.y - r * 0.9f, c.y - r * 0.2f),
-                Offset(c.x - r * 0.55f, c.y - r * 0.88f), Size(r * 1.1f, r * 0.65f),
-            )
         }
-        MicGlyph(if (enabled || on) Au.Ink else Au.Faint)
+        MicGlyph(if (enabled || on) Color.White else Au.Faint)
     }
 }
 

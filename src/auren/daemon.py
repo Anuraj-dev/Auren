@@ -239,6 +239,7 @@ class Daemon:
         self._memory_applied = memory.enabled()
         self.profile = Profile()
         self.tools = Runtime(TOOLS_SOCKET)           # serving from serve() on
+        self.tools.phone_screen = self.phone_screen_offer
         self.tools.set_memory(SESSION, self._memory_seen)      # its brain's prompt and tools go by it
         s = self.settings
         self.tools.level = s["safety"]
@@ -633,6 +634,26 @@ class Daemon:
         finishing = any(t.origin == "phone" and t.device == device for t in self._finishing.values())
         if (self.listening and self._hears(device)) or finishing:
             await self.cancel()
+
+    def phone_screen_offer(self, action: str, monitor: str = "") -> str:
+        """share_screen, from a tool's thread: the offer goes to the phone that asked (on a phone turn), else to
+        every connected phone. Raises when no phone can get it."""
+        hub, loop = self.phone, self.loop
+        if hub is None or loop is None:
+            raise ValueError("the phone remote isn't running: pair a phone with auren phone pair")
+        live = self._live()
+        device = live[0].device if live and live[0].origin == "phone" else ""
+        sent = asyncio.run_coroutine_threadsafe(self._offer_screen(hub, action, monitor, device), loop).result(5)
+        if action == "stop":
+            return "stopped showing the screen on the phone"
+        if not sent:
+            raise ValueError("no phone is connected: open the Auren app on the phone first")
+        return (f"offered the screen{' (' + monitor + ')' if monitor else ''} to the phone: it shows once the user "
+                "taps Watch there")
+
+    @staticmethod
+    async def _offer_screen(hub, action: str, monitor: str, device: str) -> int:
+        return hub.offer_screen(action, monitor, device)
 
     async def phone_paired_changed(self) -> None:
         """The first phone was paired or the last one unpaired: Claude's tools and rules change with it, and
@@ -1572,6 +1593,8 @@ class Daemon:
     def _blindfold(self, on: bool) -> None:
         """Turn Blindfold on or off, from the next request: the approval level is "never" while it's on (the
         user's own stays saved), nothing shows on screen or is said, and the bar's result starts blank."""
+        if on and (screen := getattr(self.phone, "screen", None)):
+            screen.stop_all("Blindfold is on")          # its notification shows before Blindfold mutes them
         self.tools.set_blindfold(on)
         notice.muted = on
         if on and self.voice:

@@ -95,6 +95,9 @@ object Remote {
     val pcFlow: StateFlow<Pc?> = _pc
     private val _caps = MutableStateFlow<Set<String>>(emptySet())
     val caps: StateFlow<Set<String>> = _caps
+    private val _screenOffer = MutableStateFlow<Incoming.ScreenOffer?>(null)
+    /** Auren offered to show the PC's screen (share_screen): Home opens the viewer, then [clearScreenOffer]. */
+    val screenOffer: StateFlow<Incoming.ScreenOffer?> = _screenOffer
     private val _desk = MutableStateFlow<DeskSnapshot?>(null)
     val desk: StateFlow<DeskSnapshot?> = _desk
     private val _deskLoading = MutableStateFlow(false)
@@ -261,6 +264,7 @@ object Remote {
      */
     private fun leftScreen() {
         talkWhenConnected = false
+        ScreenStream.stop()
         endConversation(null)
         if (_talk.value == null) return
         stopMic()
@@ -584,8 +588,29 @@ object Remote {
                 if (_conversation.value && m.id.isNotEmpty() && m.id == lastListen) endConversation(m.error)
                 else _notices.tryEmit(m.error)
             }
+            is Incoming.ScreenOffer -> {
+                _screenOffer.value = m
+                if (m.action != "start") ScreenStream.stop()
+            }
             is Incoming.Revoked, is Incoming.Pong -> Unit
         }
+    }
+
+    fun clearScreenOffer() {
+        _screenOffer.value = null
+    }
+
+    /**
+     * Opens /v1/screen to watch the PC's screen: the open connection's address, or the first one to try, over
+     * the same pinned certificate and token as /v1/ws. null when unpaired.
+     */
+    fun screenSocket(monitor: String?, maxSize: Int, listener: WebSocketListener): WebSocket? {
+        val pc = store.pc ?: return null
+        val (to, net) = routes(pc).firstOrNull() ?: return null
+        val url = StringBuilder("${pc.ws(to)}/v1/screen?maxSize=$maxSize")
+        if (!monitor.isNullOrEmpty()) url.append("&monitor=").append(java.net.URLEncoder.encode(monitor, "UTF-8"))
+        val req = Request.Builder().url(url.toString()).header("Authorization", "Bearer ${pc.token}").build()
+        return client(pc.fp, net).newWebSocket(req, listener)
     }
 
     private fun setState(s: AurenState) {
@@ -1122,6 +1147,8 @@ object Remote {
         val oldOwner = store.pc?.owner.orEmpty()
         gen++
         clearLinkRequests()
+        ScreenStream.stop()
+        _screenOffer.value = null
         ws?.cancel()
         ws = null
         host = null

@@ -242,6 +242,7 @@ address they came from.
 | `GET /v1/inbox/{id}/file` | | the image or file (404 if gone) |
 | `POST /v1/share` | `{id, kind: text\|link\|image, action: ask\|clipboard\|open, text, note, data (base64), mime}` (≤ 20 MB, else 413) | `{status}`: `ok`, `busy` (409) or `error: …` |
 | `WS /v1/ws` | | below |
+| `WS /v1/screen` | `monitor`, `maxSize` (640–3840, default 1920) | the PC's screen, live: below |
 
 An inbox item: `{id, kind, title, at, text?, url?, file?: {name, size, mime}}`.
 
@@ -255,7 +256,8 @@ a phone that connected only on the Wi-Fi still finds the PC from away once Tails
 any Tailscale address keeps the saved one.
 
 `caps` lists what this PC answers beyond the requests every v1 PC knows: `activity` (`turn.activity`),
-`desk` (`desk.get`), `memory` (`memory.*`), `history` (`history.get`) and `routines` (`routine.run`). A PC
+`desk` (`desk.get`), `memory` (`memory.*`), `history` (`history.get`), `routines` (`routine.run`) and, on
+Linux, `screen` (`/v1/screen`). A PC
 from before them sends no `caps`, and the app hides those pages; the API version stays 1. `sessionId` is
 the PC's conversation now: a fresh one (Fresh, `forget`, a memory switch or wipe, a restart) has a new id,
 also in the state.
@@ -312,7 +314,7 @@ hello carries, and the turn's reply comes back under the ask's own id.
 PC to phone: `state` (the [state.json](ipc.md#statejson) fields `state, detail, since, brain, safety, voice,
 voiceName, awaiting, question, until, ask, transcript, reply, silent, tool, remind, fresh, mode, effort,
 codexEffort, codexModel, blindfold, proactivePaused, sessionId, memoryEnabled`, plus `origin`: `desk`,
-`phone` or absent), `turn.activity` (below), `desk.snapshot` and `history.page` (below), `reply` (`{id, device, text, at}`, a phone turn's answer, sent only to that phone;
+`phone` or absent), `turn.activity` (below), `screen.offer` (below), `desk.snapshot` and `history.page` (below), `reply` (`{id, device, text, at}`, a phone turn's answer, sent only to that phone;
 empty text when there was nothing to say), `ended` (`{id}`, the turn ended without a reply: nothing was
 heard, or it was stopped), `lost` (`{id}`, after `resume` or a resend), `inbox` (`{item}`), `busy`, `revoked` (then
 close code 4401), `error`. When the server stops or moves, open connections are closed (1012).
@@ -348,6 +350,30 @@ out: a job's name, a reminder, a routine's line, a fact, a history exchange.
 exchanges (each phone sees only its own, never the desk's), oldest first, each `{id, at, transcript, reply,
 tools, brain, thinkS, sessionId}`, `id` being the request's. Exchanges from before this version carry no
 phone and aren't listed.
+
+**The PC's screen.** `WS /v1/screen` (the same token as `/v1/ws`, else 401) streams one monitor live, made
+by `gpu-screen-recorder` (H.264, 30 fps, a key frame every 2 s, the cursor drawn; its CPU encoder if the GPU's
+sends nothing). Binary frames are `[flags: 1 byte][size: 4 bytes, big-endian][payload]`, the payload Annex-B
+H.264; flags `1` CONFIG (the SPS and PPS), `2` KEY (a frame a decoder can start at), `4` FORMAT (width and
+height, 2 big-endian uint16: first, each time the recorder starts). Text frames are JSON:
+
+- PC to phone: `{"type":"screen.info", monitors: [{name, width, height, focused}], monitor, width, height,
+  codec: "h264"}` before each start (the size is the stream's, within `maxSize`); `{"type":"screen.error",
+  error}` when nothing can be shown (Blindfold, no `gpu-screen-recorder`, a Mac, no monitor), then it closes;
+  `{"type":"screen.stopped", reason}` when a stream ends (Stop, Blindfold, another phone, the recorder ended).
+- Phone to PC: `{"type":"screen.switch", monitor}`, `{"type":"screen.stop"}`.
+
+Privacy: one stream at a time (a new one ends the old: `screen.stopped`), none while Blindfold is on, and
+turning Blindfold on ends the one running at once. The PC shows a notification (one that Blindfold and the
+mascot don't hide) when a stream starts and when it ends, and the recorder is stopped (SIGINT, then killed
+after 3 s) however the stream ends. An unpaired phone's stream ends with close code 4401. Frames wait in a
+short queue: when the phone falls behind, the stale ones are dropped up to the next key frame, so a slow link
+skips ahead instead of lagging.
+
+Auren's `share_screen` tool (`action` `start` or `stop`, `monitor`; refused in Blindfold, and `start` asks
+like a send) offers it: `{"type":"screen.offer", id, action, monitor}` on `/v1/ws`, to the phone whose turn
+asked, else to every connected phone. The app opens its viewer when the user taps Watch; `stop` also ends
+the stream on the PC.
 
 ## Files
 

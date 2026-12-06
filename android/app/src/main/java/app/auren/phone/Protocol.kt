@@ -308,6 +308,8 @@ sealed interface Incoming {
     data object Revoked : Incoming
     data class Error(val id: String, val error: String) : Incoming
     data class Pong(val id: String) : Incoming
+    /** Auren offers to show the PC's screen ([action] "start") or stopped showing it ("stop"). */
+    data class ScreenOffer(val id: String, val action: String, val monitor: String) : Incoming
 
     companion object {
         /** null for anything this version doesn't know (a newer PC may send more). */
@@ -339,6 +341,8 @@ sealed interface Incoming {
                 "revoked" -> Revoked
                 "error" -> Error(o.optString("id"), o.optString("error"))
                 "pong" -> Pong(o.optString("id"))
+                "screen.offer" -> o.optString("action").takeIf { it == "start" || it == "stop" }
+                    ?.let { ScreenOffer(o.optString("id"), it, o.optString("monitor")) }
                 else -> null
             }
         }
@@ -388,3 +392,156 @@ object Outgoing {
 
 private fun JSONObject.optNullString(key: String): String? =
     if (!has(key) || isNull(key)) null else optString(key).ifEmpty { null }
+
+// --- the PC's screen, live (/v1/screen) ----------------------------------------------------------------
+
+data class ScreenMonitor(val name: String, val width: Int, val height: Int, val focused: Boolean = false)
+
+/** A JSON message on /v1/screen, from the PC. */
+sealed interface ScreenMessage {
+    /** The stream (re)starts on [monitor], [width] x [height]. */
+    data class Info(val monitors: List<ScreenMonitor>, val monitor: String, val width: Int, val height: Int,
+                    val codec: String) : ScreenMessage
+    /** Nothing will be shown (Blindfold, no recorder, a Mac). */
+    data class Error(val error: String) : ScreenMessage
+    /** The stream ended (Stop, Blindfold, another phone, the recorder ended). */
+    data class Stopped(val reason: String) : ScreenMessage
+
+    companion object {
+        fun parse(text: String): ScreenMessage? {
+            val o = try { JSONObject(text) } catch (_: Exception) { return null }
+            return when (o.optString("type")) {
+                "screen.info" -> Info(
+                    o.optJSONArray("monitors").objects { m ->
+                        m.optNullString("name")?.let {
+                            ScreenMonitor(it, m.optInt("width"), m.optInt("height"), m.optBoolean("focused"))
+                        }
+                    },
+                    o.optString("monitor"), o.optInt("width"), o.optInt("height"), o.optString("codec", "h264"),
+                )
+                "screen.error" -> Error(o.optString("error"))
+                "screen.stopped" -> Stopped(o.optString("reason"))
+                else -> null
+            }
+        }
+    }
+}
+
+object ScreenOutgoing {
+    fun switch(monitor: String) = JSONObject().put("type", "screen.switch").put("monitor", monitor).toString()
+    fun stop() = JSONObject().put("type", "screen.stop").toString()
+}
+
+/** One binary frame of /v1/screen: `[flags: 1][size: 4, big-endian][payload]`, the payload Annex-B H.264. */
+class ScreenFrame(val flags: Int, val data: ByteArray) {
+    val isConfig get() = flags and CONFIG != 0
+    val isKey get() = flags and KEY != 0
+    val isFormat get() = flags and FORMAT != 0
+
+    /** A FORMAT frame's video size. */
+    fun size(): Pair<Int, Int>? {
+        if (!isFormat || data.size < 4) return null
+        val w = (data[0].toInt() and 0xff shl 8) or (data[1].toInt() and 0xff)
+        val h = (data[2].toInt() and 0xff shl 8) or (data[3].toInt() and 0xff)
+        return if (w > 0 && h > 0) w to h else null
+    }
+
+    companion object {
+        const val CONFIG = 1
+        const val KEY = 2
+        const val FORMAT = 4
+
+        /** null for a frame whose size doesn't match its header. */
+        fun parse(b: ByteArray): ScreenFrame? {
+            if (b.size < 5) return null
+            val size = ((b[1].toLong() and 0xff) shl 24) or ((b[2].toLong() and 0xff) shl 16) or
+                ((b[3].toLong() and 0xff) shl 8) or (b[4].toLong() and 0xff)
+            if (size != (b.size - 5).toLong()) return null
+            return ScreenFrame(b[0].toInt() and 0xff, b.copyOfRange(5, b.size))
+        }
+    }
+}
+
+/** The offsets of the first byte after each Annex-B start code (00 00 01) in [b]. */
+fun nalStarts(b: ByteArray): List<Int> {
+    val out = mutableListOf<Int>()
+    var i = 0
+    while (i + 2 < b.size) {
+        if (b[i] == 0.toByte() && b[i + 1] == 0.toByte() && b[i + 2] == 1.toByte()) {
+            out += i + 3
+            i += 3
+        } else {
+            i++
+        }
+    }
+    return out
+}
+
+/** The SPS and the PPS of a CONFIG frame, each with a 4-byte start code (MediaCodec's csd-0 and csd-1). */
+fun codecConfig(data: ByteArray): Pair<ByteArray, ByteArray>? {
+    val starts = nalStarts(data)
+    var sps: ByteArray? = null
+    var pps: ByteArray? = null
+    for ((i, start) in starts.withIndex()) {
+        if (start >= data.size) continue
+        // A unit ends at the next start code, without the zero bytes before it.
+        var end = if (i + 1 < starts.size) starts[i + 1] - 3 else data.size
+        while (end > start && data[end - 1] == 0.toByte()) end--
+        val unit = byteArrayOf(0, 0, 0, 1) + data.copyOfRange(start, end)
+        when (data[start].toInt() and 0x1f) {
+            7 -> if (sps == null) sps = unit
+            8 -> if (pps == null) pps = unit
+        }
+    }
+    return if (sps != null && pps != null) sps to pps else null
+}
+
+/**
+ * The zoom and pan of the screen on the phone (Flux's DesktopViewport). At scale 1 the video fits the view with
+ * its own shape; a video point (x, y) at scale 1 shows at (x * scale + offsetX, y * scale + offsetY).
+ */
+data class ScreenViewport(
+    val viewWidth: Float, val viewHeight: Float, val videoWidth: Int, val videoHeight: Int,
+    val scale: Float = 1f, val offsetX: Float = 0f, val offsetY: Float = 0f,
+) {
+    private val fit: Float = if (videoWidth <= 0 || videoHeight <= 0) 1f
+        else minOf(viewWidth / videoWidth, viewHeight / videoHeight)
+    val fitWidth get() = videoWidth * fit
+    val fitHeight get() = videoHeight * fit
+    val fitLeft get() = (viewWidth - fitWidth) / 2
+    val fitTop get() = (viewHeight - fitHeight) / 2
+
+    /** Zoom by [factor] around ([focusX], [focusY]) and move by ([panX], [panY]); the video stays on the view. */
+    fun zoom(factor: Float, focusX: Float, focusY: Float, panX: Float = 0f, panY: Float = 0f): ScreenViewport {
+        val next = (scale * factor).coerceIn(1f, MAX_SCALE)
+        val x = focusX - (focusX - offsetX) / scale * next + panX
+        val y = focusY - (focusY - offsetY) / scale * next + panY
+        return copy(scale = next, offsetX = x, offsetY = y).clamped()
+    }
+
+    /** Move by ([dx], [dy]) view pixels. */
+    fun pan(dx: Float, dy: Float): ScreenViewport = copy(offsetX = offsetX + dx, offsetY = offsetY + dy).clamped()
+
+    /** The viewport for a new view or video size, at scale 1. */
+    fun resized(viewWidth: Float, viewHeight: Float, videoWidth: Int, videoHeight: Int): ScreenViewport =
+        if (viewWidth == this.viewWidth && viewHeight == this.viewHeight && videoWidth == this.videoWidth &&
+            videoHeight == this.videoHeight) this
+        else ScreenViewport(viewWidth, viewHeight, videoWidth, videoHeight)
+
+    /** Back to scale 1, or zoomed 2.5x around a point (a double tap). */
+    fun toggle(focusX: Float, focusY: Float): ScreenViewport =
+        if (scale > 1f) copy(scale = 1f, offsetX = 0f, offsetY = 0f) else zoom(2.5f, focusX, focusY)
+
+    private fun clamped(): ScreenViewport {
+        fun axis(offset: Float, start: Float, length: Float, view: Float): Float {
+            val shown = length * scale
+            if (shown <= view) return (view - shown) / 2 - start * scale
+            return offset.coerceIn(view - (start + length) * scale, -start * scale)
+        }
+        return copy(offsetX = axis(offsetX, fitLeft, fitWidth, viewWidth), offsetY = axis(offsetY, fitTop, fitHeight, viewHeight))
+    }
+
+    companion object {
+        const val MAX_SCALE = 6f
+    }
+}

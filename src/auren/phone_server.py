@@ -12,6 +12,7 @@ phone are closed (code 4401).
     POST /v1/share                 from the phone's share sheet: ask Auren, the PC's clipboard, or open on the PC
     WS   /v1/ws                    the live link: state, replies, the inbox, a turn's steps; requests, the
                                    microphone, Stop; the desk (jobs, reminders, routines, memory) and history
+    WS   /v1/screen?monitor=&maxSize=   the PC's screen, live (screen_stream.py): one phone at a time, none under Blindfold
 
 There is no cleartext: the certificate is self-signed (phone.cert) and the app trusts only its fingerprint,
 which it got from the pairing QR code. The server is never on 0.0.0.0: `supervise` binds it to `tailscale ip -4`
@@ -46,7 +47,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from . import config, phone
+from . import config, phone, screen_stream
 from .config import STATE_DIR, STATE_FILE
 
 log = logging.getLogger("auren")
@@ -74,7 +75,7 @@ DESK_STATE_FIELDS = ("state", "brain", "safety", "voice", "voiceName", "origin",
 # able to turn off the questions Auren asks before risky actions. Nor Blindfold.
 SETTINGS = ("brain", "effort", "codex-effort")
 # What the app can ask for beyond the basics above (hello's `caps`): an older PC has none, and the app hides those pages.
-CAPS = ["activity", "desk", "memory", "history", "routines"]
+CAPS = ["activity", "desk", "memory", "history", "routines"] + ([] if config.MAC else ["screen"])
 # Requests that run something once: a resend with the same id gets the first one's status (`duplicate`).
 ONCE = ("ask", "talk.start", "answer", "routine.run", "memory.pin", "memory.delete", "memory.toggle")
 HISTORY_FILE = STATE_DIR / "history.jsonl"
@@ -153,6 +154,7 @@ class Hub:
         self._inbox_stamp = self._stamp(phone.INBOX)
         self._flush = False
         self._seq = 0                                       # turn.activity's order, across turns
+        self.screen = screen_stream.ScreenHub(daemon)       # the one /v1/screen stream
 
     # --- what the daemon calls ----------------------------------------------------------------
 
@@ -238,8 +240,20 @@ class Hub:
         for c in list(self.conns):
             c.send(msg)
 
+    def offer_screen(self, action: str, monitor: str = "", device: str = "") -> int:
+        """Auren offers to show the PC's screen (or to stop): `screen.offer` to `device`'s phone only when
+        `device` is specified, or to every phone when no device was named."""
+        msg = {"type": "screen.offer", "id": uuid.uuid4().hex[:12], "action": action, "monitor": monitor}
+        conns = [c for c in self.conns if c.device["id"] == device] if device else list(self.conns)
+        for c in conns:
+            c.send(msg)
+        if action == "stop":
+            self.screen.stop_all("Auren stopped sharing the screen")
+        return len(conns)
+
     def close_all(self, code: int = 1012) -> None:
         """The server is stopping or moving: every phone's socket closes (it reconnects)."""
+        self.screen.stop_all("the PC's phone server stopped")
         for c in list(self.conns):
             c.close_code = code
             with contextlib.suppress(asyncio.QueueFull):
@@ -950,6 +964,14 @@ def app(hub: Hub) -> Starlette:
             if owns_listen or not any(c.device["id"] == dev["id"] for c in hub.conns):
                 await hub.daemon.phone_gone(dev["id"])
 
+    async def screen_endpoint(ws: WebSocket) -> None:
+        token = _bearer(ws.headers)
+        dev = phone.authenticate(token)
+        if not dev:
+            await ws.send_denial_response(unauthorized())
+            return
+        await hub.screen.serve(ws, dev, token)
+
     return Starlette(routes=[
         Route("/v1/hello", hello),
         Route("/v1/pair", pair, methods=["POST"]),
@@ -957,6 +979,7 @@ def app(hub: Hub) -> Starlette:
         Route("/v1/inbox/{item:int}/file", inbox_file),
         Route("/v1/share", share, methods=["POST"]),
         WebSocketRoute("/v1/ws", ws_endpoint),
+        WebSocketRoute("/v1/screen", screen_endpoint),
     ])
 
 

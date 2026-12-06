@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
@@ -95,38 +96,39 @@ fun DeskScreen(onBack: () -> Unit, onAskInChat: (String) -> Unit, onRunRoutine: 
     val effectiveSafety = if (viewState.blindfold) "never (Blindfold)" else viewState.safety.ifBlank { "—" }
 
     Column(Modifier.fillMaxSize()) {
-        // Top bar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
-                .auSurface(RoundedCornerShape(50), Au.Glass.copy(alpha = 0.78f))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Au.Text)
-            }
-            Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                Caps("Desk Hub", Au.Gold, size = 12)
-                Text(
-                    (pc?.name ?: "PC") + if (connected) " · ${link.via}" else " · Offline",
-                    color = Au.Muted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (loading) {
-                CircularProgressIndicator(Modifier.size(18.dp).padding(end = 4.dp), color = Au.Gold, strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-            }
-            IconButton(
-                onClick = { Remote.refreshDesk() },
-                enabled = connected && hasDeskCap && !loading,
+        // Clean flat matte top bar matching Home
+        Column(Modifier.fillMaxWidth().background(Au.Glass)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Refresh, "Refresh desk", tint = if (connected && hasDeskCap) Au.Text else Au.Faint)
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Au.Text)
+                }
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    Text("Desk Hub", color = Au.Text, fontSize = 16.5.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        (pc?.name ?: "PC") + if (connected) " · ${link.via}" else " · Offline",
+                        color = Au.Muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (loading) {
+                    CircularProgressIndicator(Modifier.size(18.dp).padding(end = 4.dp), color = Au.Accent, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                IconButton(
+                    onClick = { Remote.refreshDesk() },
+                    enabled = connected && hasDeskCap && !loading,
+                ) {
+                    Icon(Icons.Filled.Refresh, "Refresh desk", tint = if (connected && hasDeskCap) Au.Text else Au.Faint)
+                }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = Au.Edge)
         }
 
         LazyColumn(

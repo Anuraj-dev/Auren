@@ -23,20 +23,81 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.node.Ref
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.auren.phone.Remote
+import kotlin.math.roundToInt
+
+/** Places [meta] (timestamp) inline at bottom-right if it fits beside the final text line, else cleanly below. */
+@Composable
+internal fun BubbleText(
+    text: AnnotatedString,
+    meta: @Composable () -> Unit,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    val tl = remember { Ref<TextLayoutResult>() }
+    Layout(
+        content = {
+            Text(text, style = style, onTextLayout = { tl.value = it })
+            meta()
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val textPlaceable = measurables[0].measure(constraints)
+        val metaPlaceable = measurables[1].measure(Constraints())
+        val layout = tl.value
+        val lastLine = ((layout?.lineCount ?: 1) - 1).coerceAtLeast(0)
+        val isRtl = layout != null && layout.lineCount > 0 &&
+            layout.getParagraphDirection(lastLine) == ResolvedTextDirection.Rtl
+        val gapPx = 8.dp.roundToPx()
+        val extraBottom = 2.dp.roundToPx()
+        if (isRtl) {
+            val lineLeft = layout.getLineLeft(lastLine).coerceAtLeast(0f)
+            val neededOnLeft = (gapPx + metaPlaceable.width - lineLeft).coerceAtLeast(0f).roundToInt()
+            val inline = textPlaceable.width + neededOnLeft <= constraints.maxWidth
+            val w = if (inline) textPlaceable.width + neededOnLeft else maxOf(textPlaceable.width, metaPlaceable.width)
+            val h = if (inline) maxOf(textPlaceable.height, metaPlaceable.height) else textPlaceable.height + extraBottom + metaPlaceable.height
+            layout(w, h) {
+                textPlaceable.place(w - textPlaceable.width, 0)
+                val metaY = if (inline) (h - metaPlaceable.height).coerceAtLeast(0) else textPlaceable.height + extraBottom
+                metaPlaceable.place(0, metaY)
+            }
+        } else {
+            val lineRight = if (layout != null && layout.lineCount > 0) {
+                layout.getLineRight(lastLine).coerceAtLeast(0f)
+            } else {
+                textPlaceable.width.toFloat()
+            }
+            val inlineRight = (lineRight + gapPx + metaPlaceable.width).roundToInt()
+            val inline = inlineRight <= constraints.maxWidth
+            val w = if (inline) maxOf(textPlaceable.width, inlineRight) else maxOf(textPlaceable.width, metaPlaceable.width)
+            val h = if (inline) maxOf(textPlaceable.height, metaPlaceable.height) else textPlaceable.height + extraBottom + metaPlaceable.height
+            layout(w, h) {
+                textPlaceable.place(0, 0)
+                val metaY = if (inline) (h - metaPlaceable.height).coerceAtLeast(0) else textPlaceable.height + extraBottom
+                metaPlaceable.place(w - metaPlaceable.width, metaY)
+            }
+        }
+    }
+}
 
 private sealed interface Block {
     data class Paragraph(val text: String) : Block
@@ -50,32 +111,43 @@ fun RichText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = Au.Text,
+    trailingMeta: (@Composable () -> Unit)? = null,
 ) {
     val blocks = remember(text) { parseBlocks(text) }
+    val paraStyle = remember(color) { TextStyle(color = color, fontSize = 15.sp, lineHeight = 21.sp) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { idx, block ->
+            val isLast = idx == blocks.lastIndex
             when (block) {
                 is Block.Code -> CodeCard(block.lang, block.code)
                 is Block.Bullet -> Row(Modifier.fillMaxWidth()) {
                     Text(
                         block.marker,
-                        color = Au.Gold,
+                        color = Au.Muted,
                         fontSize = 15.sp,
-                        lineHeight = 22.sp,
+                        lineHeight = 21.sp,
                         modifier = Modifier.padding(end = 8.dp),
                     )
                     Text(
                         remember(block.text, color) { inlineAnnotated(block.text, color) },
                         fontSize = 15.sp,
-                        lineHeight = 22.sp,
+                        lineHeight = 21.sp,
                         modifier = Modifier.weight(1f),
                     )
                 }
-                is Block.Paragraph -> Text(
-                    remember(block.text, color) { inlineAnnotated(block.text, color) },
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                )
+                is Block.Paragraph -> {
+                    val annotated = remember(block.text, color) { inlineAnnotated(block.text, color) }
+                    if (isLast && trailingMeta != null) {
+                        BubbleText(annotated, trailingMeta, paraStyle)
+                    } else {
+                        Text(annotated, style = paraStyle)
+                    }
+                }
+            }
+        }
+        if (trailingMeta != null && blocks.lastOrNull() !is Block.Paragraph) {
+            Box(Modifier.align(Alignment.End)) {
+                trailingMeta()
             }
         }
     }
@@ -87,8 +159,8 @@ private fun CodeCard(lang: String, code: String) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(Au.Abyss.copy(alpha = 0.75f)),
+            .clip(RoundedCornerShape(12.dp))
+            .background(Au.Abyss),
     ) {
         Row(
             Modifier
@@ -100,11 +172,7 @@ private fun CodeCard(lang: String, code: String) {
             Box(Modifier.weight(1f)) {
                 Caps(
                     lang.ifBlank { "code" },
-                    Au.Gold,
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Au.Gold.copy(alpha = 0.12f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    Au.Dim,
                     size = 9,
                 )
             }

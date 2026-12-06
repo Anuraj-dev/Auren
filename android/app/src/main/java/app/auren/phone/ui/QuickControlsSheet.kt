@@ -111,15 +111,15 @@ fun QuickControlsSheet(
         sheetState = sheetState,
         containerColor = Au.Overlay,
         contentColor = Au.Text,
-        scrimColor = Au.Abyss.copy(alpha = 0.6f),
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        scrimColor = Au.Abyss.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
             Box(
                 Modifier
                     .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 40.dp, height = 4.dp)
+                    .size(width = 36.dp, height = 4.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Au.Gold.copy(alpha = 0.55f)),
+                    .background(Au.Muted.copy(alpha = 0.45f)),
             )
         },
     ) {
@@ -132,7 +132,7 @@ fun QuickControlsSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Caps("Quick Controls", Au.Gold, size = 12)
+                    Text("Quick Controls", color = Au.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         if (connected) "Live settings on this phone & PC" else "PC offline — voice stays local",
                         color = Au.Muted,

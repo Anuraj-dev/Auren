@@ -6,6 +6,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,18 +64,19 @@ fun SettingsScreen(onBack: () -> Unit, onUnpaired: () -> Unit) {
     val connected = link.kind == LinkKind.CONNECTED
 
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
-                .auSurface(RoundedCornerShape(50), Au.Glass.copy(alpha = 0.78f))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Au.Text)
+        Column(Modifier.fillMaxWidth().background(Au.Glass)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Au.Text)
+                }
+                Text("Settings", color = Au.Text, fontSize = 16.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 4.dp))
             }
-            Caps("Settings", Au.Gold, size = 12, modifier = Modifier.padding(start = 4.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = Au.Edge)
         }
 
         Column(

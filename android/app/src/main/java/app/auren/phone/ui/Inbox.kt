@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -113,39 +115,40 @@ fun InboxScreen(onBack: () -> Unit, onAskAbout: (String) -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        // Top Bar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
-                .auSurface(RoundedCornerShape(50), Au.Glass.copy(alpha = 0.78f))
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Au.Text)
-            }
-            Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                Caps("Inbox", Au.Gold, size = 12)
-                Text(
-                    if (items.isEmpty()) "Nothing saved yet" else "${items.size} ${if (items.size == 1) "item" else "items"}",
-                    color = Au.Muted,
-                    fontSize = 12.sp,
-                )
-            }
-            IconButton(
-                onClick = {
-                    if (Remote.syncInbox()) Remote.say("Syncing inbox…") else Remote.say("PC offline")
-                },
-                enabled = connected,
+        // Clean flat matte top bar matching Home
+        Column(Modifier.fillMaxWidth().background(Au.Glass)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Filled.Refresh, "Sync inbox", tint = if (connected) Au.Text else Au.Faint)
-            }
-            if (items.isNotEmpty()) {
-                IconButton(onClick = { showClearDialog = true }) {
-                    Icon(Icons.Filled.Delete, "Clear inbox", tint = Au.Red.copy(alpha = 0.85f))
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Au.Text)
+                }
+                Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                    Text("Inbox", color = Au.Text, fontSize = 16.5.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        if (items.isEmpty()) "Nothing saved yet" else "${items.size} ${if (items.size == 1) "item" else "items"}",
+                        color = Au.Muted,
+                        fontSize = 12.sp,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (Remote.syncInbox()) Remote.say("Syncing inbox…") else Remote.say("PC offline")
+                    },
+                    enabled = connected,
+                ) {
+                    Icon(Icons.Filled.Refresh, "Sync inbox", tint = if (connected) Au.Text else Au.Faint)
+                }
+                if (items.isNotEmpty()) {
+                    IconButton(onClick = { showClearDialog = true }) {
+                        Icon(Icons.Filled.Delete, "Clear inbox", tint = Au.Red.copy(alpha = 0.85f))
+                    }
                 }
             }
+            HorizontalDivider(thickness = 0.5.dp, color = Au.Edge)
         }
 
         if (items.isEmpty()) {
@@ -175,14 +178,14 @@ fun InboxScreen(onBack: () -> Unit, onAskAbout: (String) -> Unit) {
                     }
                 } else null,
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Au.Gold.copy(alpha = 0.7f),
-                    unfocusedBorderColor = Au.Edge,
-                    focusedContainerColor = Au.Glass,
-                    unfocusedContainerColor = Au.Glass,
-                    cursorColor = Au.Gold,
+                    focusedBorderColor = Au.EdgeBright,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = Au.Raised,
+                    unfocusedContainerColor = Au.Raised,
+                    cursorColor = Au.Accent,
                     focusedTextColor = Au.Text,
                     unfocusedTextColor = Au.Text,
                 ),
@@ -322,7 +325,7 @@ private fun InboxCard(item: InboxItem, connected: Boolean, onAskAbout: (String) 
 
     GlassCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Caps(item.kind, Au.Gold, size = 9)
+            Caps(item.kind, Au.Muted, size = 9)
             Spacer(Modifier.width(8.dp))
             Text(
                 DateUtils.getRelativeTimeSpanString((item.at * 1000).toLong()).toString(),

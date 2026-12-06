@@ -143,21 +143,9 @@ fun PairScreen(prefill: String?, onPaired: () -> Unit, onBack: (() -> Unit)?) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Au.Text)
             }
         }
-        // Meet Auren: the full mascot on a lit pad, waiting to be linked to a PC.
+        // Meet Auren: clean centered mascot without glowing neon pad.
         Column(Modifier.fillMaxWidth().padding(top = if (onBack != null) 0.dp else 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(width = 220.dp, height = 176.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.fillMaxSize()) {
-                    val cx = size.width / 2
-                    drawCircle(
-                        Brush.radialGradient(listOf(Au.CobaltLight.copy(alpha = 0.28f), Color.Transparent), Offset(cx, size.height * 0.45f), size.width * 0.45f),
-                        size.width * 0.45f, Offset(cx, size.height * 0.45f),
-                    )
-                    val pw = size.width * 0.6f
-                    val ph = pw * 0.2f
-                    val py = size.height * 0.88f
-                    drawOval(Brush.radialGradient(listOf(Au.Gold.copy(alpha = 0.3f), Color.Transparent), Offset(cx, py), pw / 2), Offset(cx - pw / 2, py - ph / 2), Size(pw, ph))
-                    drawOval(Au.Gold.copy(alpha = 0.35f), Offset(cx - pw * 0.4f, py - ph * 0.4f), Size(pw * 0.8f, ph * 0.8f), style = Stroke(1.2.dp.toPx()))
-                }
+            Box(Modifier.size(width = 200.dp, height = 160.dp), contentAlignment = Alignment.Center) {
                 Visor(Mood.IDLE, 0f, Modifier.fillMaxSize())
             }
             Caps("Pair with PC", Au.Gold, size = 11)

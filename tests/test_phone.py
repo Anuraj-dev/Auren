@@ -2287,7 +2287,7 @@ def test_hello_names_the_caps_and_the_conversation(server):
                                                    "memoryEnabled": True, "sessionId": "old", "safety": "ask"}))
     with client.websocket_connect("/v1/ws", headers=_auth(token)) as ws:
         hello = ws.receive_json()
-    assert hello["caps"] == ["activity", "desk", "memory", "history", "routines"]
+    assert hello["caps"] == ["activity", "desk", "memory", "history", "routines", "screen"]
     assert hello["sessionId"] == "abc123"
     st = hello["state"]
     assert st["blindfold"] is False and st["memoryEnabled"] is True and "proactivePaused" in st
@@ -2688,3 +2688,365 @@ def test_review_pass1_security_and_lifecycle_fixes(server, desk, monkeypatch, tm
         assert ack["duplicate"] is True and k in h.inflight
         h.inflight.discard(k)
     asyncio.run(check_inflight())
+
+
+# --- the PC's screen, live (/v1/screen) ------------------------------------------------------------
+
+from types import SimpleNamespace  # noqa: E402
+
+from auren import screen_stream  # noqa: E402
+
+SPS, PPS = b"\x67\x64\x00\x1f\xac", b"\x68\xee\x3c\x80"
+IDR, SLICE = b"\x65\x88\x84\x00", b"\x41\x9a\x02"
+
+
+def _flv_tag(kind: int, data: bytes) -> bytes:
+    return bytes([kind]) + len(data).to_bytes(3, "big") + bytes(7) + data + (11 + len(data)).to_bytes(4, "big")
+
+
+def _flv_video(key: bool, nals: list[bytes]) -> bytes:
+    body = b"".join(len(n).to_bytes(4, "big") + n for n in nals)
+    return _flv_tag(9, bytes([0x17 if key else 0x27, 1, 0, 0, 0]) + body)
+
+
+def _flv_start() -> bytes:
+    record = (bytes([1, 0x64, 0, 0x1F, 0xFF, 0xE1]) + len(SPS).to_bytes(2, "big") + SPS
+              + bytes([1]) + len(PPS).to_bytes(2, "big") + PPS)
+    return (b"FLV\x01\x01\x00\x00\x00\x09" + bytes(4) + _flv_tag(18, b"metadata")
+            + _flv_tag(9, bytes([0x17, 0, 0, 0, 0]) + record) + _flv_video(True, [IDR]))
+
+
+def test_the_flv_reader_turns_the_recorder_output_into_annex_b_frames():
+    async def go():
+        r = asyncio.StreamReader()
+        r.feed_data(_flv_start() + _flv_video(False, [SLICE, SLICE]))
+        r.feed_eof()
+        reader = screen_stream.FlvReader(r.readexactly)
+        return [f async for f in _frames(reader)]
+
+    async def _frames(reader):
+        while (f := await reader.next()) is not None:
+            yield f
+
+    start = b"\0\0\0\1"
+    assert asyncio.run(go()) == [(screen_stream.FLAG_CONFIG, start + SPS + start + PPS),
+                                 (screen_stream.FLAG_KEY, start + IDR), (0, start + SLICE + start + SLICE)]
+
+
+def test_the_flv_reader_refuses_what_isnt_h264_in_flv():
+    async def first(data):
+        r = asyncio.StreamReader()
+        r.feed_data(data)
+        r.feed_eof()
+        return await screen_stream.FlvReader(r.readexactly).next()
+
+    with pytest.raises(screen_stream.FlvError, match="not FLV"):
+        asyncio.run(first(b"RIFF" + bytes(20)))
+    with pytest.raises(screen_stream.FlvError, match="codec 12"):
+        asyncio.run(first(b"FLV\x01\x01\x00\x00\x00\x09" + bytes(4) + _flv_tag(9, bytes([0x1C, 1, 0, 0, 0, 0]))))
+    assert asyncio.run(first(b"FLV\x01\x01\x00\x00")) is None            # cut short: the end, not a crash
+
+
+def test_monitors_and_the_stream_size():
+    hypr = json.dumps([{"name": "eDP-1", "width": 2880, "height": 1800, "transform": 1, "focused": False},
+                       {"name": "HDMI-A-1", "width": 1920, "height": 1080, "transform": 0, "focused": True},
+                       {"name": "DP-2", "width": 1920, "height": 1080, "disabled": True}])
+    found = screen_stream.parse_hyprland(hypr)
+    assert [(m.name, m.width, m.height, m.focused) for m in found] == [("eDP-1", 1800, 2880, False),
+                                                                     ("HDMI-A-1", 1920, 1080, True)]
+    listed = screen_stream.parse_recorder("HDMI-A-1|1920x1080\neDP-1|1920x1200\nnoise\n")
+    assert [m.name for m in listed] == ["HDMI-A-1", "eDP-1"] and listed[0].focused
+    assert screen_stream.stream_size(2880, 1800) == (1920, 1200)
+    assert screen_stream.stream_size(1800, 2880, 1280) == (800, 1280)
+    assert screen_stream.stream_size(1366, 767) == (1366, 766)                       # H.264 wants even sides
+    args = screen_stream.recorder_args("eDP-1", 1920, 1200)
+    assert args[:6] == ["-w", "eDP-1", "-c", "flv", "-k", "h264"] and "-o" not in args    # FLV on stdout
+    assert screen_stream.recorder_args("eDP-1", 2, 2, cpu=True)[-2:] == ["-encoder", "cpu"]
+
+
+def test_a_slow_phone_gets_fresh_frames_not_a_backlog():
+    s = screen_stream.Session(screen_stream.ScreenHub(None), None, {"id": "d", "name": "d"}, "", "", 1920)
+    s.video(screen_stream.FLAG_FORMAT, b"size")
+    s.video(screen_stream.FLAG_CONFIG, b"sps")
+    s.video(screen_stream.FLAG_KEY, b"k0")
+    s.send({"type": "screen.info"})
+    for i in range(screen_stream.QUEUE + 3):
+        s.video(0, b"d%d" % i)
+    kept = [item for kind, item in s.out if kind == "video"]
+    assert kept == [(screen_stream.FLAG_FORMAT, b"size"), (screen_stream.FLAG_CONFIG, b"sps")]   # deltas wait for a key
+    assert ("text", {"type": "screen.info"}) in s.out
+    s.video(screen_stream.FLAG_KEY, b"k1")
+    s.video(0, b"after")
+    assert [item for kind, item in s.out if kind == "video"][-2:] == [(screen_stream.FLAG_KEY, b"k1"), (0, b"after")]
+
+
+FAKE_RECORDER = r'''
+import os, signal, sys, time
+out = os.environ["AUREN_FAKE_DIR"]
+open(os.path.join(out, "args"), "w").write(" ".join(sys.argv[1:]))
+def stop(*_):
+    open(os.path.join(out, "stopped"), "w").write("SIGINT")
+    sys.exit(0)
+signal.signal(signal.SIGINT, stop)
+sys.stdout.buffer.write(bytes.fromhex(os.environ["AUREN_FAKE_START"]))
+sys.stdout.buffer.flush()
+delta = bytes.fromhex(os.environ["AUREN_FAKE_DELTA"])
+while True:
+    time.sleep(0.05)
+    sys.stdout.buffer.write(delta)
+    sys.stdout.buffer.flush()
+'''
+
+
+@pytest.fixture
+def recorder(tmp_path, monkeypatch):
+    """A recorder that sends a real FLV stream (SPS/PPS, a key frame, then deltas) until it gets SIGINT."""
+    script = tmp_path / "gpu-screen-recorder"
+    script.write_text(f"#!{sys.executable}\n{FAKE_RECORDER}")
+    script.chmod(0o755)
+    monkeypatch.setenv("AUREN_FAKE_DIR", str(tmp_path))
+    monkeypatch.setenv("AUREN_FAKE_START", _flv_start().hex())
+    monkeypatch.setenv("AUREN_FAKE_DELTA", _flv_video(False, [SLICE]).hex())
+    monkeypatch.setattr(screen_stream, "recorder", lambda: str(script))
+    monkeypatch.setattr(screen_stream.config, "MAC", False)
+
+    async def monitors(rec):
+        return [screen_stream.Monitor("eDP-1", 2880, 1800), screen_stream.Monitor("HDMI-A-1", 1920, 1080, True)]
+    monkeypatch.setattr(screen_stream, "monitors", monitors)
+    told: list[str] = []
+    monkeypatch.setattr(screen_stream, "_tell", lambda headline, text: told.append(headline))
+    return SimpleNamespace(dir=tmp_path, told=told)
+
+
+def _screen_frames(ws, n):
+    """The next n binary frames as (flags, payload), skipping the JSON between."""
+    out = []
+    while len(out) < n:
+        msg = ws.receive()
+        if msg.get("bytes") is not None:
+            b = msg["bytes"]
+            assert int.from_bytes(b[1:5], "big") == len(b) - 5
+            out.append((b[0], b[5:]))
+    return out
+
+
+def _until_stopped(ws) -> dict:
+    while True:
+        msg = ws.receive()
+        if msg.get("text") and (m := json.loads(msg["text"]))["type"] in ("screen.stopped", "screen.error"):
+            return m
+
+
+def test_the_screen_needs_a_paired_phone(server):
+    client, _, _ = server
+    dev, token = _paired()
+    for headers in ({}, _auth("nope")):
+        with pytest.raises(WebSocketDenialResponse) as e:
+            with client.websocket_connect("/v1/screen", headers=headers):
+                pass
+        assert e.value.status_code == 401
+    phone.revoke(dev["id"])
+    with pytest.raises(WebSocketDenialResponse) as e:
+        with client.websocket_connect("/v1/screen", headers=_auth(token)):
+            pass
+    assert e.value.status_code == 401
+
+
+def test_the_screen_streams_and_the_recorder_stops_with_it(server, recorder):
+    client, _, hub = server
+    _, token = _paired()
+    with client.websocket_connect("/v1/screen?maxSize=1280", headers=_auth(token)) as ws:
+        info = ws.receive_json()
+        assert info == {"type": "screen.info", "monitor": "HDMI-A-1", "width": 1280, "height": 720, "codec": "h264",
+                        "monitors": [{"name": "eDP-1", "width": 2880, "height": 1800, "focused": False},
+                                     {"name": "HDMI-A-1", "width": 1920, "height": 1080, "focused": True}]}
+        frames = _screen_frames(ws, 4)
+        start = b"\0\0\0\1"
+        assert frames[:3] == [(screen_stream.FLAG_FORMAT, (1280).to_bytes(2, "big") + (720).to_bytes(2, "big")),
+                              (screen_stream.FLAG_CONFIG, start + SPS + start + PPS),
+                              (screen_stream.FLAG_KEY, start + IDR)]
+        assert frames[3] == (0, start + SLICE)
+        assert "-w HDMI-A-1" in (recorder.dir / "args").read_text() and "-s 1280x720" in (recorder.dir / "args").read_text()
+        assert hub.screen.active() and recorder.told == ["Pixel is watching your screen"]
+        ws.send_json({"type": "screen.stop"})
+        assert _until_stopped(ws) == {"type": "screen.stopped", "reason": "stopped from the phone"}
+    assert (recorder.dir / "stopped").read_text() == "SIGINT"
+    assert recorder.told == ["Pixel is watching your screen", "Screen sharing stopped"]
+    assert not hub.screen.active()
+
+
+def test_switching_monitors_restarts_the_recorder_there(server, recorder):
+    client, _, _ = server
+    _, token = _paired()
+    with client.websocket_connect("/v1/screen", headers=_auth(token)) as ws:
+        assert ws.receive_json()["monitor"] == "HDMI-A-1"
+        _screen_frames(ws, 3)
+        ws.send_json({"type": "screen.switch", "monitor": "eDP-1"})
+        while (msg := ws.receive()).get("text") is None or json.loads(msg["text"])["type"] != "screen.info":
+            pass
+        info = json.loads(msg["text"])
+        assert (info["monitor"], info["width"], info["height"]) == ("eDP-1", 1920, 1200)
+        assert _screen_frames(ws, 1)[0][0] == screen_stream.FLAG_FORMAT          # the decoder starts again
+        assert "-w eDP-1" in (recorder.dir / "args").read_text()
+        ws.send_json({"type": "screen.stop"})
+        _until_stopped(ws)
+
+
+def test_blindfold_refuses_the_screen_and_ends_a_stream(server, recorder):
+    client, d, _ = server
+    _, token = _paired()
+    d.tools = SimpleNamespace(blindfold=True)
+    with client.websocket_connect("/v1/screen", headers=_auth(token)) as ws:
+        assert ws.receive_json() == {"type": "screen.error", "error": "Blindfold is on: the screen isn't shared"}
+    assert not (recorder.dir / "args").exists() and recorder.told == []           # the recorder never started
+    d.tools.blindfold = False
+    with client.websocket_connect("/v1/screen", headers=_auth(token)) as ws:
+        _screen_frames(ws, 3)
+        d.tools.blindfold = True
+        assert _until_stopped(ws) == {"type": "screen.stopped", "reason": "Blindfold is on"}
+    assert (recorder.dir / "stopped").read_text() == "SIGINT"
+    assert recorder.told[-1] == "Screen sharing stopped"
+
+
+def test_turning_blindfold_on_ends_the_stream_at_once(recorder, monkeypatch):
+    """Daemon._blindfold stops the stream itself (its notification before Blindfold mutes them), not only the
+    stream's own look every quarter second."""
+    ended = []
+    fake = SimpleNamespace(phone=SimpleNamespace(screen=SimpleNamespace(stop_all=ended.append)),
+                           tools=SimpleNamespace(set_blindfold=lambda on: None), voice=None)
+    monkeypatch.setattr(daemon.notice, "muted", False)
+    daemon.Daemon._blindfold(fake, True)
+    assert ended == ["Blindfold is on"]
+    daemon.Daemon._blindfold(fake, False)
+    assert ended == ["Blindfold is on"]
+    daemon.notice.muted = False
+
+
+def test_one_stream_at_a_time(server, recorder):
+    client, _, hub = server
+    _, token = _paired("Pixel")
+    _, other = _paired("Tablet")
+    with client.websocket_connect("/v1/screen", headers=_auth(token)) as first:
+        _screen_frames(first, 3)
+        with client.websocket_connect("/v1/screen", headers=_auth(other)) as second:
+            assert _until_stopped(first) == {"type": "screen.stopped", "reason": "Tablet started watching"}
+            assert second.receive_json()["type"] == "screen.info"
+            _screen_frames(second, 3)
+            assert hub.screen.session.device["name"] == "Tablet"
+            second.send_json({"type": "screen.stop"})
+            _until_stopped(second)
+
+
+def test_an_unpaired_phone_stops_watching(server, recorder):
+    client, _, _ = server
+    dev, token = _paired()
+    with client.websocket_connect("/v1/screen", headers=_auth(token)) as ws:
+        _screen_frames(ws, 3)
+        phone.revoke(dev["id"])
+        assert _until_stopped(ws)["reason"] == "this phone was unpaired"
+        with pytest.raises(Exception) as e:
+            while True:
+                ws.receive_bytes()
+        assert getattr(e.value, "code", None) == 4401
+    assert (recorder.dir / "stopped").read_text() == "SIGINT"
+
+
+def test_no_recorder_is_a_clear_error(server, monkeypatch):
+    client, _, _ = server
+    _, token = _paired()
+    monkeypatch.setattr(screen_stream.config, "MAC", False)
+    monkeypatch.setattr(screen_stream, "recorder", lambda: None)
+    with client.websocket_connect("/v1/screen", headers=_auth(token)) as ws:
+        assert ws.receive_json() == {"type": "screen.error", "error": screen_stream.INSTALL}
+    monkeypatch.setattr(screen_stream.config, "MAC", True)
+    with client.websocket_connect("/v1/screen", headers=_auth(token)) as ws:
+        assert "not on a Mac" in ws.receive_json()["error"]
+
+
+def test_share_screen_offers_the_screen_to_the_phone(rt):
+    offers = []
+    assert "isn't running" in rt.call(SESSION, "share_screen", {})[0]
+    rt.phone_screen = lambda action, monitor: offers.append((action, monitor)) or "offered"
+    rt.level = "never"
+    assert rt.call(SESSION, "share_screen", {"monitor": "eDP-1"})[0] == "offered"
+    assert rt.call(SESSION, "share_screen", {"action": "stop"})[0] == "offered"
+    assert offers == [("start", "eDP-1"), ("stop", "")]
+    assert "error" in rt.call(SESSION, "share_screen", {"action": "record"})[0]
+    rt.level = "ask"
+    asked = json.loads(rt.call(SESSION, "share_screen", {})[0])
+    assert asked["status"] == "needs_confirmation" and "phone" in asked["ask_user"] and len(offers) == 2   # asked
+    rt.set_blindfold(True)
+    assert "Blindfold mode" in rt.call(SESSION, "share_screen", {"action": "stop"})[0] and len(offers) == 2
+    assert "share_screen" in integrations.INTEGRATIONS["phone"].tools
+
+
+def test_the_offer_goes_to_the_phone_that_asked():
+    async def go():
+        hub = phone_server.Hub(_Daemon())
+        a, b = _conn("a"), _conn("b")
+        hub.conns |= {a, b}
+        sent = hub.offer_screen("start", "eDP-1", "b")
+        missing = hub.offer_screen("start", "", "gone")
+        desk = hub.offer_screen("start", "", "")
+        return sent, missing, desk, _drain(a), _drain(b)
+
+    sent, missing, desk, to_a, to_b = asyncio.run(go())
+    assert (sent, missing, desk) == (1, 0, 2)
+    assert [(m["type"], m["action"], m["monitor"]) for m in to_b] == [("screen.offer", "start", "eDP-1"),
+                                                                     ("screen.offer", "start", "")]
+    assert [(m["type"], m["action"], m["monitor"]) for m in to_a] == [("screen.offer", "start", "")]
+    assert to_b[0]["id"] != to_b[1]["id"]
+
+
+def test_screen_session_end_drops_queued_and_new_video():
+    s = screen_stream.Session(screen_stream.ScreenHub(None), None, {"id": "d", "name": "d"}, "", "", 1920)
+    s.send({"type": "screen.info"})
+    s.video(screen_stream.FLAG_KEY, b"k0")
+    s.end("stopped from the phone")
+    s.video(screen_stream.FLAG_KEY, b"k1")
+    assert s.reason == "stopped from the phone"
+    assert list(s.out) == [("text", {"type": "screen.info"})]
+
+
+def test_screen_replacement_serializes_and_rechecks_blindfold(server, recorder):
+    client, d, hub = server
+    _, a = _paired("Pixel")
+    _, b = _paired("Tablet")
+    with client.websocket_connect("/v1/screen", headers=_auth(a)) as first:
+        _screen_frames(first, 3)
+        d.tools = SimpleNamespace(blindfold=True)
+        with client.websocket_connect("/v1/screen", headers=_auth(b)) as second:
+            assert _until_stopped(first) == {"type": "screen.stopped", "reason": "Tablet started watching"}
+            assert second.receive_json() == {"type": "screen.error", "error": "Blindfold is on: the screen isn't shared"}
+        assert not hub.screen.active()
+
+
+def test_output_kills_hung_subprocess_on_timeout():
+    async def go():
+        out = await screen_stream._output(sys.executable, "-c", "import time; time.sleep(10)", timeout=0.05)
+        assert out == ""
+
+    asyncio.run(go())
+
+
+def test_the_daemon_sends_the_offer_from_a_tools_thread():
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    try:
+        got = []
+        hub = SimpleNamespace(offer_screen=lambda *a: got.append(a) or 1)
+        fake = SimpleNamespace(phone=hub, loop=loop, _live=lambda: (Turn("phone", "r1", "pix"),),
+                               _offer_screen=daemon.Daemon._offer_screen)
+        assert "tap" in daemon.Daemon.phone_screen_offer(fake, "start", "")
+        assert got == [("start", "", "pix")]
+        hub.offer_screen = lambda *a: 0
+        with pytest.raises(ValueError, match="no phone is connected"):
+            daemon.Daemon.phone_screen_offer(fake, "start", "")
+        assert "stopped" in daemon.Daemon.phone_screen_offer(fake, "stop", "")
+        fake.phone = None
+        with pytest.raises(ValueError, match="isn't running"):
+            daemon.Daemon.phone_screen_offer(fake, "stop", "")
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(2)

@@ -156,6 +156,8 @@ class Runtime:
         self.blindfold = False              # Blindfold mode (docs/blindfold.md): never asks, stays in the user's window
         self.chosen = "ask"                 # the user's approval level (safety.LEVELS); the daemon keeps it in step with config.toml
         self.judge = Judge()
+        # share_screen's way to the phones (the daemon's phone_screen_offer): (action, monitor) -> what happened
+        self.phone_screen: Callable[[str, str], str] | None = None
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
         self._server: socketserver.ThreadingUnixStreamServer | None = None
@@ -699,6 +701,25 @@ def send_to_phone(kind: str, title: str = "", content: str = "", path: str = "")
                      lambda: send(secret_ok=True),
                      say=lambda result: "Sent it to your phone." if not result.startswith("error:") else None)
     return _run(send)
+
+
+@tool()
+def share_screen(action: str = "start", monitor: str = "") -> str:
+    """Show this PC's screen live on the user's phone (the Auren app opens a viewer when they tap Watch), or stop
+    showing it. action "start" or "stop"; monitor: a monitor name (eDP-1, HDMI-A-1), empty for the focused one.
+    Use it when the user, away from the PC, wants to see what is on it (an agent's progress, a page, a build)."""
+    if action not in ("start", "stop"):
+        return 'error: action is "start" or "stop"'
+    offer = _call.get().runtime.phone_screen
+    if offer is None:
+        return "error: the phone remote isn't running"
+    monitor = monitor.strip()[:64]
+    if action == "stop":
+        return _run(offer, "stop", monitor)
+    return _gate({safety.SEND}, f"Show your screen{' (' + monitor + ')' if monitor else ''} on your phone?",
+                 lambda: offer("start", monitor),
+                 say=lambda result: "Tap Watch on your phone to see the screen." if not result.startswith(
+                     "error:") else None)
 
 
 @tool()

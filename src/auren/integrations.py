@@ -45,7 +45,7 @@ INTEGRATIONS = {
     "screen": Integration("screen", "mouse control",
                           frozenset({"click_at", "drag_at", "scroll_at", "excalidraw_draw", "excalidraw_read",
                                      "spotify_play"})),
-    "phone": Integration("phone", "phone remote", frozenset({"send_to_phone"}), key="phone.enabled"),
+    "phone": Integration("phone", "phone remote", frozenset({"send_to_phone", "share_screen"}), key="phone.enabled"),
 }
 
 

@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -33,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -63,30 +66,35 @@ import androidx.compose.ui.unit.sp
  * what needs attention: a selected option, an approval, an error.
  */
 object Au {
-    val Night = Color(0xFF070B14)          // base canvas
-    val Abyss = Color(0xFF04060C)          // the bottom of the sky
-    val Glass = Color(0xFF0F1729)          // base surface: cards, list rows
-    val Raised = Color(0xFF152038)         // elevated: user bubbles, active rows
-    val Overlay = Color(0xFF1A2742)        // sheets, menus, floating pills
-    val Interactive = Color(0xFF213152)    // pressed / interactive fills, tonal buttons
-    val Edge = Color(0x14FFFFFF)           // hairline (translucent: never a cage)
-    val EdgeBright = Color(0x24FFFFFF)     // top rim / specular
-    val Specular = Color(0x17FFFFFF)
+    val Night = Color(0xFF0A1120)          // Auren's deep cobalt-navy matte canvas
+    val Abyss = Color(0xFF070C18)          // recessed code blocks & scrims
+    val Glass = Color(0xFF111A2D)          // flat top bars, time chips, nav surfaces
+    val Raised = Color(0xFF19253D)         // incoming bubbles, composer pill, cards
+    val Overlay = Color(0xFF22304D)        // dropdowns, dialogs, floating pills
+    val Interactive = Color(0xFF2B3B5E)    // interactive chips, tonal controls (Live button)
+    val BubbleYou = Color(0xFF234A8C)      // outgoing Auren cobalt bubble (never green or yellow)
+    val Accent = Color(0xFF3F6FD1)         // primary calm Auren cobalt CTA (mic / send / switches)
+    val AccentPress = Color(0xFF335DB3)    // pressed primary CTA
+    val Edge = Color(0x14FFFFFF)           // subtle divider
+    val EdgeBright = Color(0x26FFFFFF)     // selected outline
+    val Specular = Color(0x0DFFFFFF)       // subtle border only when explicit
     val Cobalt = Color(0xFF4E73B8)
-    val CobaltLight = Color(0xFF7097DA)
+    val CobaltLight = Color(0xFF7FA3E6)
     val CobaltDark = Color(0xFF2F4B82)
-    val Gold = Color(0xFFF5B83D)
-    val GoldDeep = Color(0xFFDB951C)
+    val TimeYou = Color(0xFFBDD0ED)        // timestamp on outgoing cobalt bubble
+    val TimeThem = Color(0xFF8E9DB8)       // timestamp on incoming raised bubble
+    val Gold = Color(0xFFF5B83D)           // mascot eyes & semantic awaiting/warning only
+    val GoldDeep = Color(0xFFC88B24)
     val Led = Color(0xFFFFD15C)
     val Core = Color(0xFFFFF6D6)
     val Holo = Color(0xFF7FDBFF)
-    val Green = Color(0xFF4ADE80)
+    val Green = Color(0xFF4ADE80)          // tiny connected indicator dot only
     val Red = Color(0xFFFF5D5D)
-    val Ink = Color(0xFF1D1310)            // dark text on gold
-    val Text = Color(0xFFEEF1FA)
-    val Dim = Color(0xFFA3AEC9)
-    val Muted = Color(0xFF7D8AAD)          // >= 4.5:1 on Night/Glass for captions & timestamps
-    val Faint = Color(0xFF4A5470)          // disabled controls & hairlines only
+    val Ink = Color(0xFF161310)
+    val Text = Color(0xFFEAEFF8)
+    val Dim = Color(0xFFA6B4CC)
+    val Muted = Color(0xFF8394B0)
+    val Faint = Color(0xFF4E5C75)
 }
 
 object AuMotion {
@@ -120,7 +128,8 @@ private val AurenShapes = Shapes(
 @Composable
 fun AurenTheme(content: @Composable () -> Unit) {
     val scheme = darkColorScheme(
-        primary = Au.Gold, onPrimary = Au.Ink,
+        primary = Au.Accent, onPrimary = Color.White,
+        primaryContainer = Au.BubbleYou, onPrimaryContainer = Au.Text,
         secondary = Au.CobaltLight, onSecondary = Au.Night,
         tertiary = Au.Holo,
         background = Au.Night, onBackground = Au.Text,
@@ -131,7 +140,13 @@ fun AurenTheme(content: @Composable () -> Unit) {
         outline = Au.EdgeBright, outlineVariant = Au.Edge,
         error = Au.Red, onError = Au.Night,
     )
-    MaterialTheme(colorScheme = scheme, typography = AurenTypography, shapes = AurenShapes, content = content)
+    val selection = TextSelectionColors(
+        handleColor = Au.Accent,
+        backgroundColor = Au.Accent.copy(alpha = 0.35f),
+    )
+    CompositionLocalProvider(LocalTextSelectionColors provides selection) {
+        MaterialTheme(colorScheme = scheme, typography = AurenTypography, shapes = AurenShapes, content = content)
+    }
 }
 
 /**
@@ -141,36 +156,10 @@ fun AurenTheme(content: @Composable () -> Unit) {
  */
 @Composable
 fun AuBackground(mood: Mood, modifier: Modifier = Modifier) {
-    val tint by animateColorAsState(mood.tint(), tween(900), label = "aura")
-    val energy by animateFloatAsState(
-        when (mood) { Mood.OFF -> 0.35f; Mood.IDLE -> 0.75f; else -> 1f }, tween(900), label = "energy",
-    )
-    val stars = remember {
-        val rnd = java.util.Random(7)
-        List(54) { floatArrayOf(rnd.nextFloat(), rnd.nextFloat() * rnd.nextFloat() * 0.75f, 0.4f + rnd.nextFloat() * 1.1f, 0.05f + rnd.nextFloat() * 0.16f) }
-    }
-    Canvas(modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF0C1530), Au.Night, Au.Abyss), 0f, h))
-        drawCircle(
-            Brush.radialGradient(listOf(Color(0xFF2E55AE).copy(alpha = 0.42f * energy), Color.Transparent), Offset(w * 0.12f, -h * 0.04f), w * 1.0f),
-            w * 1.0f, Offset(w * 0.12f, -h * 0.04f),
-        )
-        drawCircle(
-            Brush.radialGradient(listOf(tint.copy(alpha = 0.20f * energy), Color.Transparent), Offset(w * 0.88f, h * 0.06f), w * 0.85f),
-            w * 0.85f, Offset(w * 0.88f, h * 0.06f),
-        )
-        drawCircle(
-            Brush.radialGradient(listOf(Au.Gold.copy(alpha = 0.07f * energy), Color.Transparent), Offset(w * 0.5f, h * 1.1f), w * 0.95f),
-            w * 0.95f, Offset(w * 0.5f, h * 1.1f),
-        )
-        val dp1 = 1.dp.toPx()
-        for (s in stars) drawCircle(Color.White.copy(alpha = s[3] * (0.5f + 0.5f * energy)), s[2] * dp1, Offset(s[0] * w, s[1] * h))
-    }
+    Box(modifier.fillMaxSize().background(Au.Night))
 }
 
-/** Tonal glass: a top-lit slate fill and a translucent rim that fades down the sides; [accent] lights the rim. */
+/** Calm matte surface: flat tonal fill, optional quiet hairline only when [accent] is explicitly requested. */
 fun Modifier.auSurface(
     shape: Shape,
     tone: Color = Au.Glass,
@@ -178,17 +167,15 @@ fun Modifier.auSurface(
     accentBottom: Color = Color.Unspecified,
 ): Modifier = this
     .clip(shape)
-    .background(Brush.verticalGradient(listOf(lerp(tone, Color.White, 0.035f), tone)), shape)
-    .drawBehind {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        val stroke = Stroke(1.dp.toPx())
-        val brush = if (accent.isSpecified()) {
-            Brush.verticalGradient(listOf(accent, if (accentBottom.isSpecified()) accentBottom else accent.copy(alpha = accent.alpha * 0.3f)))
-        } else {
-            Brush.verticalGradient(0f to Au.Specular, 0.45f to Color.Transparent, 1f to Color.White.copy(alpha = 0.02f))
-        }
-        drawOutline(outline, brush, style = stroke)
-    }
+    .background(tone, shape)
+    .then(
+        if (accent.isSpecified()) {
+            Modifier.drawBehind {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                drawOutline(outline, accent.copy(alpha = 0.7f), style = Stroke(1.dp.toPx()))
+            }
+        } else Modifier,
+    )
 
 private fun Color.isSpecified() = this != Color.Unspecified
 private fun lerp(a: Color, b: Color, t: Float) =
@@ -221,12 +208,10 @@ fun Caps(
 @Composable
 fun Section(text: String, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
     Row(
-        modifier.fillMaxWidth().padding(top = 22.dp, bottom = 10.dp),
+        modifier.fillMaxWidth().padding(top = 18.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(width = 10.dp, height = 2.dp).clip(RoundedCornerShape(1.dp)).background(Au.Gold.copy(alpha = 0.8f)))
-        Spacer(Modifier.width(8.dp))
-        Caps(text, Au.Dim, Modifier.weight(1f), size = 10)
+        Caps(text, Au.Muted, Modifier.weight(1f), size = 10)
         trailing?.invoke()
     }
 }
@@ -268,28 +253,19 @@ fun IconWell(
     Box(
         modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.36f))
-            .background(Brush.linearGradient(listOf(c.copy(alpha = 0.26f), c.copy(alpha = 0.08f))))
-            .drawBehind {
-                drawRoundRect(
-                    Brush.verticalGradient(listOf(c.copy(alpha = 0.45f), Color.Transparent)),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(this.size.minDimension * 0.36f),
-                    style = Stroke(1.dp.toPx()),
-                )
-            },
+            .clip(RoundedCornerShape(size * 0.34f))
+            .background(c.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = c, modifier = Modifier.size(size * 0.5f))
+        Icon(icon, null, tint = c, modifier = Modifier.size(size * 0.52f))
     }
 }
 
-/** A glowing status dot: a soft halo around a solid core. */
+/** Crisp solid status dot (no glowy halo). */
 @Composable
 fun GlowDot(color: Color, modifier: Modifier = Modifier, size: Dp = 8.dp) {
     Canvas(modifier.size(size)) {
-        val r = this.size.minDimension / 2
-        drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.55f), Color.Transparent), center, r), r)
-        drawCircle(color, r * 0.55f)
+        drawCircle(color, this.size.minDimension * 0.38f)
     }
 }
 
@@ -302,60 +278,63 @@ fun StatusPill(
     fill: Color = Color.Unspecified,
     border: Color = Color.Unspecified,
 ) {
-    val bg = if (fill.isSpecified() && fill != Au.Glass) fill else dotColor.copy(alpha = 0.12f)
+    val bg = if (fill.isSpecified() && fill != Au.Glass) fill else Au.Interactive.copy(alpha = 0.72f)
     Row(
         modifier
             .clip(RoundedCornerShape(50))
-            .background(Brush.verticalGradient(listOf(bg.copy(alpha = bg.alpha * 1.3f), bg)))
-            .drawBehind {
-                val edge = if (border.isSpecified() && border != Au.Edge) border else dotColor.copy(alpha = 0.22f)
-                drawRoundRect(
-                    Brush.verticalGradient(listOf(edge, edge.copy(alpha = edge.alpha * 0.25f))),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2),
-                    style = Stroke(1.dp.toPx()),
-                )
-            }
-            .padding(start = 8.dp, end = 11.dp, top = 5.dp, bottom = 5.dp),
+            .background(bg)
+            .padding(start = 8.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlowDot(dotColor, size = 12.dp)
+        GlowDot(dotColor, size = 10.dp)
         Spacer(Modifier.width(5.dp))
         Caps(label, textColor, size = 10, maxLines = 1)
     }
 }
 
-/** The one loud button: a lit gold bar with a highlight along its top. */
+@Composable
+fun CobaltButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    minHeight: Dp = 44.dp,
+    onClick: () -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.defaultMinSize(minHeight = minHeight),
+        shape = RoundedCornerShape(50),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Au.Accent,
+            contentColor = Color.White,
+            disabledContainerColor = Au.Interactive,
+            disabledContentColor = Au.Faint,
+        ),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+        Text(label, color = if (enabled) Color.White else Au.Faint, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Calm solid primary button (no plastic gradient or specular glare). */
 @Composable
 fun GoldButton(
     label: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    minHeight: Dp = 46.dp,
+    minHeight: Dp = 44.dp,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(50)
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier
-            .defaultMinSize(minHeight = minHeight)
-            .clip(shape)
-            .background(
-                if (enabled) Brush.verticalGradient(listOf(Au.Led, Au.Gold, Au.GoldDeep))
-                else Brush.verticalGradient(listOf(Au.Raised, Au.Raised)),
-            )
-            .drawBehind {
-                if (enabled) drawRoundRect(
-                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.55f), Color.Transparent), 0f, size.height * 0.5f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2),
-                    style = Stroke(1.dp.toPx()),
-                )
-            },
-        shape = shape,
+        modifier = modifier.defaultMinSize(minHeight = minHeight),
+        shape = RoundedCornerShape(50),
         colors = ButtonDefaults.buttonColors(
-            containerColor = Color.Transparent,
+            containerColor = Au.Gold,
             contentColor = Au.Ink,
-            disabledContainerColor = Color.Transparent,
+            disabledContainerColor = Au.Interactive,
             disabledContentColor = Au.Faint,
         ),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
@@ -364,7 +343,6 @@ fun GoldButton(
     }
 }
 
-/** A tonal secondary button: lit slate, no cage. A non-default [borderColor] marks it (e.g. red for destructive). */
 @Composable
 fun QuietButton(
     label: String,
@@ -372,21 +350,19 @@ fun QuietButton(
     enabled: Boolean = true,
     tint: Color = Au.Text,
     borderColor: Color = Au.EdgeBright,
-    minHeight: Dp = 46.dp,
+    minHeight: Dp = 44.dp,
     onClick: () -> Unit,
 ) {
-    OutlinedButton(
+    Button(
         onClick = onClick,
         modifier = modifier.defaultMinSize(minHeight = minHeight),
         enabled = enabled,
         shape = RoundedCornerShape(50),
-        border = BorderStroke(
-            1.dp,
-            if (!enabled) Au.Edge else if (borderColor == Au.EdgeBright) Au.Specular else borderColor.copy(alpha = 0.6f),
-        ),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = if (borderColor == Au.EdgeBright) Au.Interactive.copy(alpha = 0.75f) else borderColor.copy(alpha = 0.1f),
-            disabledContainerColor = Au.Glass.copy(alpha = 0.6f),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (borderColor == Au.EdgeBright) Au.Interactive else borderColor.copy(alpha = 0.14f),
+            contentColor = tint,
+            disabledContainerColor = Au.Glass,
+            disabledContentColor = Au.Faint,
         ),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
     ) {
@@ -394,16 +370,15 @@ fun QuietButton(
     }
 }
 
-/** Switches: a gold track with a warm-white thumb when on, a recessed slate track when off. */
 @Composable
 fun auSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedThumbColor = Au.Core,
-    checkedTrackColor = Au.Gold,
+    checkedThumbColor = Color.White,
+    checkedTrackColor = Au.Accent,
     checkedBorderColor = Color.Transparent,
     uncheckedThumbColor = Au.Dim,
-    uncheckedTrackColor = Au.Night,
-    uncheckedBorderColor = Au.EdgeBright,
-    disabledCheckedTrackColor = Au.Gold.copy(alpha = 0.3f),
+    uncheckedTrackColor = Au.Interactive,
+    uncheckedBorderColor = Color.Transparent,
+    disabledCheckedTrackColor = Au.Accent.copy(alpha = 0.3f),
     disabledUncheckedTrackColor = Au.Glass,
 )
 

@@ -167,6 +167,22 @@ object AuIcons {
         }
     }
 
+    val ScreenShare: ImageVector by lazy {
+        vec("ScreenShare") {
+            path(
+                fill = null, stroke = SolidColor(Color.Black), strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3f, 5f); lineTo(21f, 5f); lineTo(21f, 16f); lineTo(3f, 16f); close()
+                moveTo(8f, 20f); lineTo(16f, 20f)
+                moveTo(12f, 16f); lineTo(12f, 20f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(10f, 8.2f); lineTo(15.2f, 10.7f); lineTo(10f, 13.2f); close()
+            }
+        }
+    }
+
     private fun vec(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =
         ImageVector.Builder(
             name = name,
