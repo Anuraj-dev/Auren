@@ -25,14 +25,12 @@ mouse and keyboard.
 
 ## What's new
 
-**Auren keeps track of its browser tabs.** It can list the tabs it has open, switch to one and close
-just that one, and a tab that was closed no longer stops it. It closes only tabs it opened itself.
+**Ready for Omarchy 4.6.** Starting a coding agent works again after a reboot: Auren starts herdr's server
+itself when it needs one. Clicking and dragging work again with Hyprland 0.57 while a window sits in the
+scratchpad.
 
-**The mascot's mouth follows the voice.** Its mouth now moves with how loud Auren is speaking.
-
-**On a Mac, the Homebrew formula is now `auren-macos`.** `brew install kvm404/auren/auren-macos`, then
-`auren setup`. Installed 0.1.8 with Homebrew? Run `brew trust --formula kvm404/auren/auren-macos` once
-(Homebrew's trust doesn't follow a rename), then `auren update`. [macOS](#macos-preview) has the details.
+**Coding agents without herdr.** Without herdr, Auren opens the agent you ask for in a new terminal
+window, in its folder with its task, as it already did on a Mac.
 
 Everything else is in the [changelog](CHANGELOG.md).
 
@@ -42,14 +40,20 @@ Auren runs on [Omarchy](https://omarchy.org) and, as a preview, on Apple Silicon
 need Claude Code or Codex, signed in, and an [AssemblyAI](https://www.assemblyai.com/) API key for
 speech to text.
 
-### Omarchy
-
-Auren is in the AUR:
+**Omarchy** (AUR):
 
 ```bash
 yay -S auren
 auren
 ```
+
+**macOS (preview)** — Apple Silicon on macOS 14 or newer, with [Homebrew](https://brew.sh):
+
+```bash
+brew install kvm404/auren/auren-macos && auren setup
+```
+
+### Omarchy
 
 The first `auren` sets it up for you. It asks which keys start Auren (it adds them to
 `~/.config/hypr/bindings.lua` after a backup), whether to set up the browser tools so Auren can work
@@ -61,25 +65,10 @@ Updates come with your system updates (`yay`), or from the bar panel.
 Installed Auren before it was a package, with `./install.sh`? Run `yay -S auren`, then
 `/usr/bin/auren setup` once. It moves your install over and keeps your settings, keys and voice model.
 
-To let a coding agent do it, paste this into Claude Code or Codex:
-
-```text
-Install Auren from https://github.com/kvm404/Auren on this Omarchy machine.
-Follow "For coding agents" in its docs/install.md.
-Ask all your questions at the start, then install everything in one go.
-```
-
 The [install guide](docs/install.md) covers optional extras, troubleshooting, removal, and installing
 from a checkout.
 
 ### macOS (preview)
-
-You need an Apple Silicon Mac on macOS 14 or newer, and [Homebrew](https://brew.sh).
-
-```bash
-brew install kvm404/auren/auren-macos
-auren setup
-```
 
 `auren setup` installs Auren.app and opens its setup window, which walks through the permissions, the
 AssemblyAI key and the brain. Then press **Control+Option+A** to talk. `auren update` installs new

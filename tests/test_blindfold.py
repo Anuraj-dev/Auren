@@ -410,6 +410,18 @@ def test_herdr_agents_run_in_the_background(rt, monkeypatch):
     assert shown == [False, False, True]
 
 
+def test_start_agent_without_herdr_refused_in_blindfold(rt, monkeypatch):
+    from auren import integrations
+    from auren.hands import desktop
+    opened = []
+    monkeypatch.setattr(integrations, "_cache", {})
+    monkeypatch.setattr(integrations, "_installed", lambda name: (False, "herdr isn't here") if name == "herdr" else (True, ""))
+    monkeypatch.setattr(desktop, "start_in_terminal", lambda *a: opened.append(a) or "opened")
+    rt.set_blindfold(True)
+    out = _call(rt, "start_agent", task="research it")
+    assert "Blindfold" in out and opened == []
+
+
 # --- typing: key by key, never the clipboard ------------------------------------------------------------
 
 class FakeKeys:

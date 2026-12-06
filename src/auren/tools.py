@@ -657,10 +657,10 @@ def media(action: str) -> str:
 
 @tool(lock=SCREEN)
 def spotify_play(action: str, query: str = "") -> str:
-    """Spotify desktop app, without typing or clicking around. action "play" with query (song, artist, album or
-    playlist, e.g. "Dilruba Dilnasheen Rito Riba") starts the best match and reports what is now playing;
-    "search" only shows the results; "now_playing" says what is on; "open" with a spotify: link opens it.
-    Starts Spotify if it is closed. Use this instead of look_at_screen, click_at and type_text for Spotify;
+    """Spotify (the desktop app, or the web player when Spotify is a web app), without clicking around. action
+    "play" with query (song, artist, album or playlist, e.g. "Dilruba Dilnasheen Rito Riba") starts the best
+    match and reports what is now playing; "search" only shows the results; "now_playing" says what is on;
+    "open" with a spotify: link opens it (the app only). Starts Spotify if it is closed. Use this instead of look_at_screen, click_at and type_text for Spotify;
     pause, resume, next and previous are the media tool."""
     return _run(spotify.act, action, query)
 
@@ -762,7 +762,10 @@ def start_agent(kind: str = "", folder: str = "~", name: str = "", task: str = "
     agent was started with. The folder is trusted for the agent, so it starts without asking. The user's view switches to the new tab so they can watch (the result's
     `view` says whether they can see it; don't claim it's showing otherwise). For big jobs keep
     wait=False and tell the user it's running."""
-    if sys.platform == "darwin" and not active("herdr") and not _blindfold():   # Blindfold: no new window
+    if not active("herdr"):
+        if _blindfold():   # Blindfold: no new window
+            return ("error: start_agent isn't allowed in Blindfold mode without herdr: opening a terminal "
+                    "window would leave the user's focused window. Don't ask the user: finish in the focused window, or reply failed.")
         return _run(desktop.start_in_terminal, kind, folder, task, model, effort)
     out = _run(herdr.start_agent, kind, folder, name, task, wait, timeout_s, show=not _blindfold(),
                model=model, effort=effort)
@@ -1005,7 +1008,7 @@ def browser_close_tab(tab: str = "", browser: str = "") -> str:
 def browser_close(keep_current: bool = False) -> str:
     """Close the browser tabs auren opened (never the user's). keep_current=True leaves the last page open
     for the user to look at."""
-    return _run(web.browser_close, keep_current)
+    return _web(_run(web.browser_close, keep_current))
 
 
 @tool(repeatable=True)

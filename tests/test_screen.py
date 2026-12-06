@@ -88,6 +88,41 @@ def test_layout_clicks_and_drags_work_without_a_screenshot(monkeypatch):
     assert mouse.at == [900, 500] and len(mouse.buttons) == 4
 
 
+# Hyprland 0.57: special workspaces (the scratchpad) have no id, and an unshown one is all blanks.
+_HERDR = {"address": "0xh", "workspace": {"address": "special:scratchpad", "type": "special",
+                                         "name": "special:scratchpad"}, "at": [0, 0], "size": [1920, 1080],
+          "focusHistoryID": 0}
+_EDITOR = {"address": "0xe", "workspace": {"address": "2", "id": 2, "type": "normal", "name": "2"},
+           "at": [0, 0], "size": [1920, 1080], "focusHistoryID": 1}
+
+
+def _hyprland(monkeypatch, special):
+    monitor = {"activeWorkspace": {"address": "2", "id": 2, "type": "normal", "name": "2"},
+               "specialWorkspace": {"address": special, "type": "special" if special else "", "name": special}}
+    monkeypatch.setattr(screen, "_sh", lambda cmd, timeout=10: screen.json.dumps(
+        [_HERDR, _EDITOR] if cmd[1] == "clients" else [monitor]))
+    monkeypatch.setattr(screen, "_last_view", {"x": 0, "y": 0, "lw": 1920, "lh": 1080, "iw": 1920, "ih": 1080,
+                                               "at": screen.time.time()})
+
+
+def test_a_window_in_the_hidden_scratchpad_is_not_the_one_clicked(monkeypatch):
+    _hyprland(monkeypatch, "")          # every click_at crashed with KeyError: 'id' on a window like herdr's
+    assert screen.window_at(100, 100) == "0xe"
+
+
+def test_the_shown_scratchpad_is_in_front(monkeypatch):
+    _hyprland(monkeypatch, "special:scratchpad")
+    assert screen.window_at(100, 100) == "0xh"
+
+
+def test_a_hidden_workspace_with_the_shown_ones_name_is_not_clicked(monkeypatch):
+    _hyprland(monkeypatch, "")
+    hidden = {**_HERDR, "workspace": {"address": "7", "id": 7, "type": "normal", "name": "2"}}
+    monkeypatch.setattr(screen, "_sh", lambda cmd, timeout=10: screen.json.dumps(
+        [hidden, _EDITOR] if cmd[1] == "clients" else [{"activeWorkspace": _EDITOR["workspace"], "specialWorkspace": {}}]))
+    assert screen.window_at(100, 100) == "0xe"
+
+
 def test_drag_rejects_unknown_hold_keys():
     with pytest.raises(screen.ScreenError, match="can only hold"):
         screen.drag(1, 2, 3, 4, hold="shift+banana")
@@ -202,3 +237,25 @@ def test_without_wl_copy_a_line_break_isnt_typed_as_enter(monkeypatch):
         screen.type_text("hi\nsent already")
     assert keys == []
     assert "typed 2 characters" in screen.type_text("hi")
+
+
+def test_a_shortcut_and_a_paste_go_in_one_wtype_run(monkeypatch):
+    # a second run is a new virtual keyboard: Spotify's quick search, opened by the first, closed on it
+    board = _Clipboard("text/plain", data=b"theirs")
+    keys = _paste_env(monkeypatch, board)
+    screen.paste_after("ctrl+k", "lofi beats")
+    assert keys == [["wtype", "-M", "ctrl", "-k", "k", "-m", "ctrl", "-s", "700", "-M", "ctrl", "-k", "v", "-m", "ctrl"]]
+    assert board.pasted == ["lofi beats"] and board.data == b"theirs"
+
+
+def test_enter_and_escape_go_by_physical_key_too(monkeypatch):
+    from evdev import ecodes as e
+    sent = []
+    board = type("K", (), {"write": lambda self, kind, code, value: sent.append((code, value)), "syn": lambda self: None})()
+    monkeypatch.setattr(screen, "_keys", lambda: board)
+    monkeypatch.setattr(screen, "_refocus", lambda: None)
+    monkeypatch.setattr(screen.time, "sleep", lambda s: None)
+    screen.press_code("shift+enter")
+    assert sent == [(e.KEY_LEFTSHIFT, 1), (e.KEY_ENTER, 1), (e.KEY_ENTER, 0), (e.KEY_LEFTSHIFT, 0)]
+    with pytest.raises(screen.ScreenError, match="a digit, Enter or Escape"):
+        screen.press_code("ctrl+k")                       # a letter is a different key in another layout

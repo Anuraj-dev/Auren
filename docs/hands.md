@@ -7,7 +7,7 @@ The tools the brain uses to act. Each group is a Python module in `src/auren/han
 | System profile (what the brain knows) | `src/auren/profile/` ([system-profile.md](system-profile.md)) | ✅ |
 | herdr: coding agents and commands in panes | `hands/herdr.py` | ✅ |
 | Desktop and system: apps, windows, screenshots, volume, media, reminders | `hands/desktop.py` | ✅ |
-| Spotify: play, search and now-playing through D-Bus plus one colour-found click | `hands/spotify.py` | ✅ |
+| Spotify: play, search and now-playing through D-Bus plus one colour-found click; the web player (a web app) through its quick search | `hands/spotify.py` | ✅ |
 | Screen control: see the screen, mouse and keyboard (fallback) | `hands/screen.py` | ✅ |
 | Browser (the user's real Chromium browser via Open Browser Use), routines | `hands/browser.py`, `~/.config/auren/routines/` | ✅ |
 
@@ -20,7 +20,8 @@ The tools the brain uses to act. Each group is a Python module in `src/auren/han
 - **Ownership:** jobs are recorded in `~/.local/state/auren/herdr-jobs.json`, and jobs whose tab was closed are forgotten. `close_job` only closes tabs listed there. Asked to close anything else, it refuses: "Auren only closes tabs it created".
 - **The user's agents are found live,** wherever they are, by name, pane id, kind ("codex", "claude code", including misheard "cloud code"), or a hint: project folder, workspace or tab label. Two candidates with no hint means "which one?", listing both.
 - **Heavy jobs go to the default coding agent:** `agents.default` in config.toml, else Omarchy's default agent (`~/.config/omarchy/defaults/agent`), else the first installed (Claude Code, Codex, OpenCode, …). The user can name another agent.
-- **Without herdr** (not installed, or `integrations.herdr = false`) the agent tools are left out, and `run_command` runs commands in the background instead (`hands/shell.py`, logs in `~/.local/state/auren/jobs/`), with the same results; `job_status` and `close_job` work on both.
+- **Without herdr** (not installed, or `integrations.herdr = false`) `start_agent` opens the agent in a new terminal window instead (`omarchy-launch-terminal`, in a scope of its own like herdr's server), in its folder with its first task, and the user follows it there; Auren can't list, read or prompt it, so the other agent tools are left out. `run_command` runs commands in the background instead (`hands/shell.py`, logs in `~/.local/state/auren/jobs/`), with the same results; `job_status` and `close_job` work on both.
+- **No herdr server means no agents.** Omarchy 4.6 no longer starts herdr's server at login. Listing, reading and the snapshot then just find no agents; starting a job (`start_agent`, `run_command`) starts the server headless and waits until `herdr status server` says it runs (up to 3 s). It is started the way Omarchy starts apps (`uwsm-app -- herdr server`, else `systemd-run --user --scope`), in a scope of its own: started as Auren's child it would sit in `auren.service`'s cgroup, and restarting Auren (an update) would stop it and every agent in it. On macOS it is started detached.
 - **Approval questions are never answered automatically.** If an agent is `blocked`, the tool returns its screen and the brain tells the user what it's asking. On a timeout or stalled prompt the tool says "may have been delivered; don't resend".
 
 ### Tools
@@ -165,9 +166,11 @@ Flatpak browsers aren't supported: their sandbox doesn't run native hosts from o
 | `browser_click(target, expect_download)` | By number or by words of the label. A real mouse click in the page (CDP `Input.dispatchMouseEvent`) at the middle of the element, once the mouse is seen over it; covered, off-screen or zero-sized elements get a script `el.click()` instead. `target=_blank` links open in the same tab. `expect_download` watches the profile's download folder (from its `Preferences`, else `~/Downloads`) for a new finished file and returns its path |
 | `browser_type(target, text, submit)`, `browser_scroll` | Type into a field, including rich text boxes (`textbox` items: posts, chats, mail bodies). It clicks the field (never a link or button inside it), selects what it holds and types with `Input.insertText`, then checks the field shows the text; a plain field that doesn't gets its value set from the page. If a rich box reads otherwise (it joined the lines, or reads something else), it says so, and with `submit` it doesn't send. `submit` submits the field's form, or presses one real Enter outside a form; scroll |
 | `browser_tabs`, `browser_switch(tab)`, `browser_close_tab(tab)` | List Auren's open tabs (number, title, address, current; the same `browser` argument on all three); make one current and bring it to the front (by number, or words of its title or address); close just that one (CDP `Page.close`, then checked it is gone; only a tab Auren opened itself, since a tab the user dragged into its group may hold their unsaved work). A stale or missing current tab is an error that lists the open tabs, not a dead end |
-| `browser_bookmarks`, `recent_downloads`, `browser_close` | Bookmark names (URLs with long tokens are shortened in output); recent files; close all of Auren's tabs (`keep_current` leaves one open, which then leaves Auren's session; with no live current tab it closes nothing) |
+| `browser_bookmarks`, `recent_downloads`, `browser_close` | Bookmark names (URLs with long tokens are shortened in output); recent files; close all the tabs Auren opened since it started, and no others: a tab the user dragged into its group stays (`keep_current` leaves the current one open too, the user's from then on; with no live current tab it closes nothing) |
 
 **Tabs (user test, 2026-11-23).** Auren remembered one tab id, with no way to list, switch to or close a single tab. When that tab was closed every read failed on the dead id, a paused YouTube tab couldn't be found (so a second copy was opened), and the extra one couldn't be closed: `finalize-tabs` closes everything except the tabs in `--keep`, and kept tabs leave the session (checked live: they stay open in the browser but `tabs` no longer lists them and CDP answers "not part of browser session"). Single-tab close uses `Page.close` through CDP, also checked live.
+
+**Closing all of them (2026-12-01).** `browser_close` used `finalize-tabs`, so which tabs closed was up to the extension. Extension 1.1.0, run in a throwaway Chromium: a tab dragged into the group is ungrouped, but closed if the extension's saved record has its id as one it opened. Now Auren closes its own tabs one by one with `Page.close` and checks they are gone, then `turn-ended` detaches the debugger from the tabs left open (it closes none). Auren's record of its tabs is in memory: tabs from before a daemon restart are left open.
 
 **Safety.** Clicks on buy, pay, send, post, submit, delete and similar labels need confirmation (at the default approval level, see [safety.md](safety.md#approval-levels)). Page text is wrapped as untrusted.
 
@@ -374,3 +377,25 @@ Top result's round green play button by colour in a screenshot of the window (la
 clicks it once, then reads MPRIS to confirm the track changed. `now_playing` and `open <spotify: link>`
 are also there; pause, resume, next and previous stay on `media`. Known gap: picking a Connect device
 (Echo Dot) is still screen-driven, since MPRIS can't do it.
+
+**The web player (2026-12-02).** Without the app, Spotify is often an Omarchy web app (`open.spotify.com` in a
+browser app window), and `spotify_play` used to start it and then wait 30 s for the app's MPRIS name, which a
+web app never has: "Spotify didn't start", twice, a minute in all. Now it uses the app when it is running or
+installed (and starts the app itself, not the web app of the same name), else the web player:
+
+- It brings the web app's window to the front (starting it if it isn't open), moves the pointer to the
+  window's left edge (a pointer over the quick search's list picks the row under it), then Ctrl+K and the
+  words pasted in one `wtype` run. Each `wtype` run is a new virtual keyboard, and Chromium takes that as the
+  focus leaving: the quick search closed before a separate paste reached it.
+- Shift+Enter ("Play" in the quick search) plays the first match. It does nothing until the matches are in,
+  so it is pressed again 2.5 s later, and the words are pasted again once if that did nothing either. Only a
+  title change after a press counts (a song that ends on its own meanwhile isn't the match), and a song
+  already playing is left alone only if every word asked for is in its title ("Love Me Do" isn't "Love Story"). It goes
+  through Auren's own virtual keyboard (`press_code`), which stays: Enter and Shift are the same keys in
+  every layout. Escape closes the box after.
+- The window title says what plays ("Song • Artist", else the page's name): that's the check, and
+  `now_playing`. Spotify's search results page shows the Top result's play button only on hover, which is
+  why the button isn't used here. `open` with a `spotify:` link isn't possible in the web player.
+- Checked live in a logged-in web player (Helium): songs, a playlist ("party beats" plays its first song,
+  and the result says the name doesn't match), already playing, and starting from closed. 7–8 s a request,
+  11 s from closed.

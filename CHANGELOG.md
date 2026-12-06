@@ -1,21 +1,49 @@
 # Changelog
 
-## Unreleased
+## 0.1.11
+
+### Added
+
+- **Coding agents start without herdr on Omarchy too.** Before, without herdr (or with it turned off) Auren
+  said it couldn't hand big jobs to an agent. Now `start_agent` opens the agent in a new terminal window, in
+  its folder with its task, as it already did on a Mac. You follow it in that window: Auren can't read or
+  prompt it later.
+
+### Fixed
+
+- **Starting a coding agent works again after a reboot on Omarchy 4.6.** Omarchy no longer starts herdr at
+  login, and `start_agent` failed with "no herdr server is running". Auren now starts herdr's server itself
+  when it starts a job, in its own scope, so restarting or updating Auren doesn't stop your agents. Asking
+  what's running doesn't start it: no server simply means no agents.
+- **Clicking and dragging on the screen work on Hyprland 0.57.** Its windows on a special workspace (the
+  scratchpad) have no workspace id any more, and every click and drag failed with "KeyError: 'id'" while
+  one was open, like herdr's. A window in a scratchpad that is showing can now be clicked too, and Spotify
+  again says when its window is hidden in the scratchpad instead of typing into it.
+- **OpenCode and agy get their task when they open in a terminal.** On a Mac without herdr, OpenCode took
+  the task for a folder to open, so it was lost. OpenCode, agy, Gemini and Qwen now get it the way they
+  read a first prompt. Auren also hears "open code" as OpenCode, not VS Code.
+
+## 0.1.10
 
 ### Added
 
 - Pairing a phone now says when the firewall (ufw) keeps phones out, which Omarchy's does on the Wi-Fi
   until port 8735 is allowed. The bar panel then asks to **Let phones in** before it shows the code (or
-  run `auren phone allow`): it opens just that port on just the blocked path, after your password. Before, only `auren doctor` said so, and a phone on
-  the Wi-Fi simply couldn't connect.
-
+  run `auren phone allow`): it opens just that port on just the blocked path, after your password. Before,
+  only `auren doctor` said so, and a phone on the Wi-Fi simply couldn't connect.
 - **The phone app updates itself.** It checks Auren's latest GitHub release when it opens, and when a
   newer one has the app attached, Settings → Updates offers it: **Update** downloads it, checks its
   SHA-256 and signing key, and installs it over this one (Android asks you to confirm), keeping the
-  pairing.
+  pairing. An app from 0.1.9 or older can't do this yet: install this release's APK over it by hand once.
 
 ### Fixed
 
+- Closing all of Auren's browser tabs closes only the tabs it opened itself. A tab you dragged into its
+  group stays open and stays in the group; before, what happened to it was up to the browser extension.
+  Tabs from before Auren restarted stay open too.
+- **Spotify as a web app works.** Without the Spotify app, Omarchy can have Spotify as a web app, and asking
+  to play something used to wait a minute and then say Spotify didn't start. Auren now plays it in the web
+  player, through Spotify's quick search, and says what's playing. With both installed, it uses the app.
 - Screen, page and pane text can no longer close the "untrusted" wrapper around it early and slip
   words of its own outside it.
 
