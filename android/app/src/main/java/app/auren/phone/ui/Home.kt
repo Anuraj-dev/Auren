@@ -437,7 +437,7 @@ private fun TopBar(
             modifier = Modifier.padding(end = 2.dp),
         ) {
             Row(
-                Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -446,20 +446,35 @@ private fun TopBar(
                     tint = if (readAloud) Au.Gold else Au.Dim,
                     modifier = Modifier.size(15.dp),
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     brainBadgeLabel(st),
                     color = Au.Text,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 110.dp),
+                    modifier = Modifier.widthIn(max = 96.dp),
                 )
             }
         }
 
-        IconButton(onClick = onInbox, modifier = Modifier.size(42.dp)) {
+        if (showMiniVisor) {
+            IconButton(
+                onClick = { Remote.forget() },
+                enabled = link.kind == LinkKind.CONNECTED,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Refresh,
+                    "Fresh conversation",
+                    tint = if (link.kind == LinkKind.CONNECTED) Au.Dim else Au.Faint,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+
+        IconButton(onClick = onInbox, modifier = Modifier.size(38.dp)) {
             BadgedBox(
                 badge = {
                     if (unread > 0) Badge(containerColor = Au.Gold, contentColor = Au.Ink) {
@@ -467,11 +482,11 @@ private fun TopBar(
                     }
                 },
             ) {
-                Icon(Icons.Filled.Email, "Inbox", tint = if (unread > 0) Au.Text else Au.Dim, modifier = Modifier.size(21.dp))
+                Icon(Icons.Filled.Email, "Inbox", tint = if (unread > 0) Au.Text else Au.Dim, modifier = Modifier.size(20.dp))
             }
         }
 
-        IconButton(onClick = onSettings, modifier = Modifier.size(42.dp)) {
+        IconButton(onClick = onSettings, modifier = Modifier.size(38.dp)) {
             BadgedBox(
                 badge = {
                     if (updateAvailable) Badge(Modifier.size(8.dp), containerColor = Au.Gold)
@@ -481,7 +496,7 @@ private fun TopBar(
                     Icons.Filled.Settings,
                     if (updateAvailable) "Settings, update ready" else "Settings",
                     tint = Au.Dim,
-                    modifier = Modifier.size(21.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }

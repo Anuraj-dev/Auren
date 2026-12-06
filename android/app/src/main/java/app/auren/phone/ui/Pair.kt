@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +100,14 @@ fun PairScreen(prefill: String?, onPaired: () -> Unit, onBack: (() -> Unit)?) {
     var scanning by rememberSaveable { mutableStateOf(prefill == null) }
     var pasteOpen by rememberSaveable { mutableStateOf(prefill != null) }
     var torch by remember { mutableStateOf(false) }
+    LaunchedEffect(prefill) {
+        if (!prefill.isNullOrBlank()) {
+            text = prefill
+            pasteOpen = true
+            scanning = false
+            error = null
+        }
+    }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { camera = it }
 
     fun pair(raw: String) {
