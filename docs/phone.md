@@ -247,12 +247,18 @@ An inbox item: `{id, kind, title, at, text?, url?, file?: {name, size, mime}}`.
 
 **WebSocket.** Text frames are JSON objects; binary frames are PCM audio (16 kHz, mono, s16le) for the
 listen this phone started (frames from any other phone are dropped). On connect the PC sends
-`{"type":"hello", api, pc, addrs, fp, device, inboxLast, state}`; the app takes its address list from
+`{"type":"hello", api, pc, addrs, fp, device, inboxLast, state, caps, sessionId}`; the app takes its address list from
 `addrs`, so a PC whose LAN address changed is found again the next time it says hello (over Tailscale, if
 the old LAN address no longer answers; with Wi-Fi alone, pair again). While the PC's Tailscale is off, its
 `addrs` (and the pairing code) still list its Tailscale address from when it was last up, marked `later`, so
 a phone that connected only on the Wi-Fi still finds the PC from away once Tailscale is on. A hello without
 any Tailscale address keeps the saved one.
+
+`caps` lists what this PC answers beyond the requests every v1 PC knows: `activity` (`turn.activity`),
+`desk` (`desk.get`), `memory` (`memory.*`), `history` (`history.get`) and `routines` (`routine.run`). A PC
+from before them sends no `caps`, and the app hides those pages; the API version stays 1. `sessionId` is
+the PC's conversation now: a fresh one (Fresh, `forget`, a memory switch or wipe, a restart) has a new id,
+also in the state.
 
 Phone to PC:
 
@@ -268,13 +274,20 @@ Phone to PC:
 | `setting` | `id`, `name` (`brain`, `effort`, `codex-effort`), `value` | `ok` or `error: …`, the auren-ctl command's answer. The state carries `mode`, `effort`, `codexEffort`, `codexModel`. Not `safety`: a lost phone can't turn off Auren's questions |
 | `resume` | `ids` | none: for each id, its `reply` if the PC kept it, else `lost`; nothing while it still runs |
 | `sync` | `after` | none: `inbox` messages for each item after the cursor |
+| `desk.get` | `id` | no ack: a `desk.snapshot` (below) |
+| `memory.pin` | `id`, `factId`, `on` (true: pin, false: unpin) | `ok` or `error: …` (`memory is off`, `no saved fact has the id …`, memory unavailable on a Mac) |
+| `memory.delete` | `id`, `factId` | `ok` or `error: …`, as `memory.pin` |
+| `memory.toggle` | `id`, `key` (`memory.extract`, `proactive.briefing`, `proactive.interrupts`, `proactive.heartbeat`), `on` | `ok` or `error: …`. Never `memory.enabled`, `safety` or Blindfold |
+| `routine.run` | `id`, `routine` (a routine's `id` from the desk) | as `ask`: `ok`, `busy`, or `error: no such routine` / `error: Blindfold is on…` |
+| `history.get` | `id`, `limit` (default 20, at most 50) | no ack: a `history.page` (below) |
 | `ping` | `id` | `{"type":"pong"}` |
 
-Every request gets `{"type":"ack", id, status}`. `id` is the phone's request id: an `ask`, `talk.start` or
-`answer` that phone already sent and the PC accepted (it remembers the last 500) isn't run again but acked with its first
+Every request gets `{"type":"ack", id, status}`. `id` is the phone's request id: an `ask`, `talk.start`,
+`answer`, `routine.run` or `memory.*` request that phone already sent and the PC accepted (it remembers the last 500) isn't run again but acked with its first
 status and `"duplicate": true`, so a phone that reconnects can safely resend; one that arrives while the
 first is still running gets `in progress` with `"duplicate": true`. A resent `ask` or `talk.start` is also
-treated as a `resume` of its id (the ack was lost, so the reply may have been too). A `busy` request isn't
+treated as a `resume` of its id (the ack was lost, so the reply may have been too), and so is a resent
+`routine.run`. A `busy` request isn't
 remembered and also gets `{"type":"busy", id, owner}` first.
 
 `voice.set` picks the voice, e.g. `{"type":"voice.set","id":"v1","name":"Hugh"}`. It is the same setting
@@ -297,11 +310,44 @@ so the phone never waits forever. An approval has nothing to resume: its effect 
 hello carries, and the turn's reply comes back under the ask's own id.
 
 PC to phone: `state` (the [state.json](ipc.md#statejson) fields `state, detail, since, brain, safety, voice,
-voiceName, awaiting, question, until, ask, transcript, reply, silent, tool, remind, fresh`, plus `origin`: `desk`,
-`phone` or absent), `reply` (`{id, device, text, at}`, a phone turn's answer, sent only to that phone;
+voiceName, awaiting, question, until, ask, transcript, reply, silent, tool, remind, fresh, mode, effort,
+codexEffort, codexModel, blindfold, proactivePaused, sessionId, memoryEnabled`, plus `origin`: `desk`,
+`phone` or absent), `turn.activity` (below), `desk.snapshot` and `history.page` (below), `reply` (`{id, device, text, at}`, a phone turn's answer, sent only to that phone;
 empty text when there was nothing to say), `ended` (`{id}`, the turn ended without a reply: nothing was
 heard, or it was stopped), `lost` (`{id}`, after `resume` or a resend), `inbox` (`{item}`), `busy`, `revoked` (then
 close code 4401), `error`. When the server stops or moves, open connections are closed (1012).
+
+**A turn's steps.** While the brain works on a phone's request, that phone (only it: not other phones, not
+the desk) gets `{"type":"turn.activity", id, seq, stepId, phase, label, tool, at}`: `id` is the request's,
+`seq` rises with each one, `phase` is `start` when a tool starts, `done` when the next step starts, the
+brain switches or the answer ends, and `switch` when Claude hands over to Codex (`label` says so).
+`label` is the phrase the PC's own status shows (`Opening Spotify`, at most 160 characters), or just the
+tool's phrase when its arguments look like a secret; never a screen's text or the raw arguments. Steps are
+not kept: a phone that reconnects gets the reply, not the steps it missed. Nothing comes after a Stop.
+
+**The desk.** `desk.get` answers `{"type":"desk.snapshot", id, observedAt, state, jobsAvailable, jobs,
+reminders, routines, memory}`, read when asked:
+
+- `jobs`: the herdr jobs Auren started, newest first, at most 20: `{name, kind, status, startedAt, folder}`.
+  `kind` is the agent (`claude`, `codex`, …) or `command`; `status` is herdr's for an agent (`working`,
+  `idle`, `blocked`, `done`, `gone` once its pane closed) and `unknown` for a command, or when herdr can't
+  be asked (`jobsAvailable` is then false). `folder` is the working folder's name, not its path.
+- `reminders`: with memory on (Linux), the open reminders, soonest first, at most 20: `{id, text, due}`.
+  Only read: asking never marks one as said.
+- `routines`: the files in `~/.config/auren/routines/`, by name, at most 30: `{id, title, summary}`, the
+  title from the first heading (else the file name) and the first other line. The steps stay on the PC;
+  `routine.run` with that `id` asks Auren to run it, as a phone turn (refused in Blindfold mode).
+- `memory`: `{available, enabled, facts, auto, toggles, core, recent}` as the bar panel's Memory page shows
+  them (core facts at most 20, recent automatic saves at most 15), without the folder's path or the count
+  of secrets; with memory off or on a Mac, empty lists.
+
+Anything that holds or speaks of a secret (a saved secret's value, a token, "my password is …") is left
+out: a job's name, a reminder, a routine's line, a fact, a history exchange.
+
+**History.** `history.get` answers `{"type":"history.page", id, sessionId, items}`: this phone's own newest
+exchanges (each phone sees only its own, never the desk's), oldest first, each `{id, at, transcript, reply,
+tools, brain, thinkS, sessionId}`, `id` being the request's. Exchanges from before this version carry no
+phone and aren't listed.
 
 ## Files
 

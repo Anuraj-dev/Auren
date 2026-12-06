@@ -49,6 +49,8 @@ Always present:
 | `blindfold` | Blindfold mode on ([blindfold.md](blindfold.md)) |
 | `blindfoldResult`, `blindfoldReason` | Blindfold: `"ok"`, `"failed"` (why in `blindfoldReason`, also the `detail`) or `null` (none yet, or a request is running) |
 | `proactivePaused` | `null`, or "proactive paused: <probe> failing" while a quiet check has failed without a break for 30 minutes ([daemon.md](daemon.md)) |
+| `sessionId` | Random id for the current conversation session (changes on Fresh, memory switch or wipe) |
+| `memoryEnabled` | Whether memory is active on this machine |
 
 Sometimes present:
 

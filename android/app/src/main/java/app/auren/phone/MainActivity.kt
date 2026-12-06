@@ -6,13 +6,24 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -26,24 +37,32 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.auren.phone.ui.Au
+import app.auren.phone.ui.AuBackground
+import app.auren.phone.ui.AuMotion
+import app.auren.phone.ui.moodOf
 import app.auren.phone.ui.AurenTheme
+import app.auren.phone.ui.DeskScreen
 import app.auren.phone.ui.HomeScreen
 import app.auren.phone.ui.InboxScreen
 import app.auren.phone.ui.PairScreen
 import app.auren.phone.ui.SettingsScreen
 
-enum class Screen { HOME, PAIR, INBOX, SETTINGS }
+enum class Screen { HOME, DESK, PAIR, INBOX, SETTINGS }
 
 class MainActivity : ComponentActivity() {
     /** A pairing link that opened the app (auren://pair?...): it fills the pair screen, never pairs by itself. */
     private val pairLink = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         super.onCreate(savedInstanceState)
         take(intent)
         setContent { AurenTheme { App(pairLink.value) { pairLink.value = null } } }
@@ -82,17 +101,22 @@ private fun App(pairLink: String?, pairLinkUsed: () -> Unit) {
     LaunchedEffect(Unit) { Remote.notices.collect { snack.showSnackbar(it) } }
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    // Hold-to-talk can't wait for a permission dialog: after the user allows it, the next press talks.
+    var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val askMicPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (!ok) Remote.say("Auren needs the microphone to hear you")
+        val action = pendingMicAction
+        pendingMicAction = null
+        if (ok) action?.invoke()
+        else Remote.say("Auren needs the microphone to hear you")
     }
     val askMic: (() -> Unit) -> Unit = { action ->
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
-        else askMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            action()
+        } else {
+            pendingMicAction = action
+            askMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
-    // Hands-free keeps going with the screen off, shown by a notification with an End button. Android 13+ asks
-    // before an app may show one: ask when it first goes on (Android itself stops asking after two refusals).
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val conversation by Remote.conversation.collectAsStateWithLifecycle()
     LaunchedEffect(conversation) {
@@ -103,37 +127,87 @@ private fun App(pairLink: String?, pairLinkUsed: () -> Unit) {
         }
     }
 
-    // An update's "install this?" screen opens from here, in front: Android blocks it from the background.
     val confirmUpdate by Updates.confirm.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
     LaunchedEffect(confirmUpdate) {
         confirmUpdate?.let { Updates.confirmOpened(runCatching { ctx.startActivity(it) }.isSuccess) }
     }
 
-    BackHandler(screen == Screen.INBOX || screen == Screen.SETTINGS || (screen == Screen.PAIR && Remote.store.pc != null)) {
+    BackHandler(screen == Screen.DESK || screen == Screen.INBOX || screen == Screen.SETTINGS || (screen == Screen.PAIR && Remote.store.pc != null)) {
         screen = Screen.HOME
     }
+
+    // The sky behind every screen, lit by what Auren is doing.
+    val st by Remote.state.collectAsStateWithLifecycle()
+    AuBackground(moodOf(st.state, st.awaiting, link.kind == LinkKind.CONNECTED))
+
     Scaffold(
-        containerColor = Au.Night,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         snackbarHost = {
-            SnackbarHost(snack) { Snackbar(containerColor = Au.Raised, contentColor = Au.Text) { Text(it.visuals.message) } }
+            SnackbarHost(
+                snack,
+                modifier = Modifier.padding(bottom = if (screen == Screen.HOME) 76.dp else 12.dp),
+            ) {
+                Snackbar(
+                    containerColor = Au.Overlay,
+                    contentColor = Au.Text,
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Text(it.visuals.message)
+                }
+            }
         },
     ) { pad ->
-        val m = Modifier.fillMaxSize().padding(pad)
-        androidx.compose.foundation.layout.Box(m) {
-            when (screen) {
-                Screen.PAIR -> PairScreen(
-                    prefill = pairLink,
-                    onPaired = { pairLinkUsed(); screen = Screen.HOME },
-                    onBack = if (Remote.store.pc != null) ({ pairLinkUsed(); screen = Screen.HOME }) else null,
-                )
-                Screen.HOME -> HomeScreen(
-                    onInbox = { screen = Screen.INBOX },
-                    onSettings = { screen = Screen.SETTINGS },
-                    onPairAgain = { Remote.unpair(); screen = Screen.PAIR },
-                    askMic = askMic,
-                )
-                Screen.INBOX -> InboxScreen(onBack = { screen = Screen.HOME })
-                Screen.SETTINGS -> SettingsScreen(onBack = { screen = Screen.HOME }, onUnpaired = { screen = Screen.PAIR })
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(pad)
+                .consumeWindowInsets(pad)
+                .imePadding(),
+        ) {
+            AnimatedContent(
+                targetState = screen,
+                transitionSpec = {
+                    fadeIn(tween(AuMotion.MEDIUM, easing = AuMotion.Ease)) togetherWith
+                        fadeOut(tween(AuMotion.FAST, easing = AuMotion.Ease))
+                },
+                label = "screen",
+            ) { cur ->
+                when (cur) {
+                    Screen.PAIR -> PairScreen(
+                        prefill = pairLink,
+                        onPaired = { pairLinkUsed(); screen = Screen.HOME },
+                        onBack = if (Remote.store.pc != null) ({ pairLinkUsed(); screen = Screen.HOME }) else null,
+                    )
+                    Screen.HOME -> HomeScreen(
+                        onDesk = { screen = Screen.DESK },
+                        onInbox = { screen = Screen.INBOX },
+                        onSettings = { screen = Screen.SETTINGS },
+                        onPairAgain = { Remote.unpair(); screen = Screen.PAIR },
+                        askMic = askMic,
+                    )
+                    Screen.DESK -> DeskScreen(
+                        onBack = { screen = Screen.HOME },
+                        onAskInChat = { prompt ->
+                            Remote.ask(prompt)
+                            screen = Screen.HOME
+                        },
+                        onRunRoutine = { routine ->
+                            Remote.runRoutine(routine.id, routine.title)
+                            screen = Screen.HOME
+                        },
+                    )
+                    Screen.INBOX -> InboxScreen(
+                        onBack = { screen = Screen.HOME },
+                        onAskAbout = { prompt ->
+                            Remote.ask(prompt)
+                            screen = Screen.HOME
+                        },
+                    )
+                    Screen.SETTINGS -> SettingsScreen(
+                        onBack = { screen = Screen.HOME },
+                        onUnpaired = { screen = Screen.PAIR },
+                    )
+                }
             }
         }
     }

@@ -48,6 +48,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 
 from . import memory, notice, proactive
@@ -122,6 +123,14 @@ class Turn:
     open: bool = True           # until the answer ends (or nothing was heard, or it was cancelled)
 
 
+def _step_label(tool: str, doing: str, args=None, guard=None) -> str:
+    """A step's label for the phone: describe()'s phrase, or the tool's bare phrase when either the
+    phrase or the raw tool arguments look like a secret."""
+    from .memory.index import secretive
+    raw = json.dumps(args, ensure_ascii=False) if args else ""
+    return describe(tool)[0] if secretive(doing, raw, guard=guard) else doing
+
+
 def blindfold_result(reply: str) -> tuple[bool, str]:
     """The brain's status in Blindfold mode: "ok" is done; "failed: why" (or anything else, which is then
     the reason) is a failure. Returns (ok, reason)."""
@@ -191,6 +200,7 @@ class Daemon:
                                           # empties it; always replaced, never changed in place)
     phone = None                          # the phone server's hub (phone_server.Hub), when it runs
     phone_requests = None                 # what phones asked (phone_server.Requests): kept across its restarts
+    session_id = ""                       # this conversation's id (state.json `sessionId`): new with each fresh one
     _phone_lock: asyncio.Lock | None = None
     _request = ""                       # what the user asked, when Auren answered with questions (not told to the brain again)
     _wipe_pending: float | None = None  # when "wipe your memory?" was asked (monotonic): only the next message answers it
@@ -224,6 +234,7 @@ class Daemon:
 
     def __init__(self, speak: bool = True):
         self.settings = load_settings()
+        self.session_id = uuid.uuid4().hex[:12]
         self._memory_seen = memory.state()          # config.toml decides, in every process (memory/__init__)
         self._memory_applied = memory.enabled()
         self.profile = Profile()
@@ -262,7 +273,8 @@ class Daemon:
                                    "voices": list(VOICES),
                                    "tts": tuning(self.settings), "autosend": self.autosend,
                                    "autosendAfter": self.autosend_after, "origin": self._origin(),
-                                   "proactivePaused": self._proactive_paused, **extra}))
+                                   "proactivePaused": self._proactive_paused, "sessionId": self.session_id,
+                                   "memoryEnabled": memory.enabled(), **extra}))
         tmp.replace(STATE_FILE)
         if self.phone:
             self.phone.state_changed()
@@ -297,7 +309,8 @@ class Daemon:
             extra = {k: v for k, v in json.loads(STATE_FILE.read_text()).items()
                      if k not in ("state", "detail", "since", "pid", "brain", "mode", "effort", "codexModel", "codexEffort",
                                   "voice", "voiceName", "voices", "tts", "safety", "autosend", "autosendAfter", "origin",
-                                  "blindfold", "blindfoldResult", "blindfoldReason", "proactivePaused")}
+                                  "blindfold", "blindfoldResult", "blindfoldReason", "proactivePaused",
+                                  "sessionId", "memoryEnabled")}
         except (OSError, json.JSONDecodeError):
             extra = {}
         self.set_state(self.state, self.detail, **extra)
@@ -592,10 +605,12 @@ class Daemon:
         queue behind the first, as the desk's own does)."""
         return any(t.origin == "phone" and t.device == turn.device for t in self._live())
 
-    def phone_ask(self, turn: Turn, text: str, source: str = "phone") -> str:
+    def phone_ask(self, turn: Turn, text: str, source: str = "phone", routine: str = "") -> str:
+        if routine and self.tools.blindfold:
+            return "error: Blindfold is on: routines don't run from the phone"
         if self._second_start(turn) or not self.admit(turn):
             return "busy"
-        asyncio.create_task(self.respond(text, source=source, turn=turn))
+        asyncio.create_task(self.respond(text, source=source, turn=turn, routine=routine))
         return "ok"
 
     async def phone_talk(self, turn: Turn, audio: asyncio.Queue, hands_free: bool = False, fresh: bool = False) -> str:
@@ -1044,6 +1059,7 @@ class Daemon:
     def _fresh(self) -> None:
         """A new conversation: what was asked in the old one can't be answered, and its notes are gone."""
         self._earlier, self._request, self._wipe_pending = (), "", None
+        self.session_id = uuid.uuid4().hex[:12]
         self.tools.forget(SESSION)
 
     async def _forget_quietly(self) -> None:
@@ -1268,11 +1284,16 @@ class Daemon:
         else:
             self.idle()
 
-    async def respond(self, text: str, source: str, heard_s: float | None = None, turn: Turn | None = None) -> None:
+    async def respond(self, text: str, source: str, heard_s: float | None = None, turn: Turn | None = None,
+                      routine: str = "") -> None:
         """Answer a request. Its turn (admitted by the caller) stays open until the answer ends."""
         turn = turn or Turn("desk")
         try:
             if self.tools.blindfold:
+                if routine:
+                    if self.phone:
+                        self.phone.closed(turn)
+                    return
                 await self._respond_blind(text, source, heard_s, turn)
                 return
             own = source != "phone-share"
@@ -1367,7 +1388,7 @@ class Daemon:
         if self.tools.cancelled(SESSION):             # stopped meanwhile: what was running finished, nothing more
             self._earlier += ("The user said yes and then stopped you; some of it may have run.",)
             self._history({"at": time.time(), "source": source, "transcript": said, "reply": "(cancelled)",
-                           "tools": ["confirm_action"], "heard_s": heard_s, "brain": "none"})
+                           "tools": ["confirm_action"], "heard_s": heard_s, "brain": "none", **self._phone_tag(turn)})
             return
         if outcomes and all(o.ok and o.say for o in outcomes) and self._request and not COMPOUND.search(self._request):
             self._earlier += (f"You asked {'; '.join(repr(q) for q in asked)}, the user said yes and it was done.",)
@@ -1383,7 +1404,8 @@ class Daemon:
         log.info("answered %r without the brain (%.2fs): %s", said, time.perf_counter() - t0, reply)
         self.tools.replied(SESSION, reply)
         self._history({"at": time.time(), "source": source, "transcript": said, "reply": reply, "tools": tools,
-                       "heard_s": heard_s, "think_s": round(time.perf_counter() - t0, 2), "brain": "none"})
+                       "heard_s": heard_s, "think_s": round(time.perf_counter() - t0, 2), "brain": "none",
+                       **self._phone_tag(turn)})
         await self._say(reply, turn)
 
     async def _think(self, text: str, source: str, heard_s: float | None = None, brain_text: str | None = None,
@@ -1404,7 +1426,8 @@ class Daemon:
             log.info("cancelled before the brain was asked")
             self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
                            "tools": list(already or []), "heard_s": heard_s,
-                           "think_s": round(time.perf_counter() - t0, 2), "brain": "none"})
+                           "think_s": round(time.perf_counter() - t0, 2), "brain": "none",
+                           **({"blindfold": True} if blind else {}), **self._phone_tag(turn)})
             if not self.listening and not (blind and self._blind_end(False, "cancelled")):
                 self.idle("cancelled")
             return
@@ -1423,20 +1446,54 @@ class Daemon:
             if not self.tools.cancelled(SESSION):
                 self.set_state(state, detail, **extra)
 
+        # The phone that asked sees each step as it happens (turn.activity): a step starts with its tool and
+        # is done when the next one starts, the brain switches, or the answer ends.
+        on_phone = turn if turn and turn.origin == "phone" else None
+        steps = itertools.count(1)
+        step: list[tuple[str, str, str]] = []           # the phone's step in progress: (id, label, tool)
+
+        def activity(step_id: str, phase: str, label: str, tool: str = "") -> None:
+            self.loop.call_soon_threadsafe(self._activity, on_phone, step_id, phase, label, tool)
+
+        def step_done() -> None:
+            if step:
+                sid, label, tool = step.pop()
+                activity(sid, "done", label, tool)
+
         def run() -> str:
             said = ""
-            for ev in self.brain.ask(to_brain):
-                if ev[0] == "tool":
-                    tools.append(ev[1])
-                    doing, mouse = describe(ev[1], ev[2] if len(ev) > 2 else {})
-                    self.loop.call_soon_threadsafe(lambda d=doing, t=ev[1], m=mouse: progress(
-                        "working", d, tool=t, mouse=m, transcript=text))
-                    if (kind := notice_kind(ev[1])) and not self.tools.cancelled(SESSION):
-                        self._show(doing, kind, always=True)      # actions show on the OSD with the bubble up too
-                elif ev[0] == "switch":
-                    self.loop.call_soon_threadsafe(lambda d=ev[1]: progress("thinking", d))
-                elif ev[0] == "say":
-                    said = ev[1]
+            guard = None
+            if on_phone and not MAC:
+                from . import memory
+                from .memory.store import reading
+                store = memory.open_store()
+                if (store.root / "secrets.md").is_file():
+                    with reading(store.root):
+                        guard = store.guard()
+            try:
+                for ev in self.brain.ask(to_brain):
+                    if ev[0] == "tool":
+                        tools.append(ev[1])
+                        args = ev[2] if len(ev) > 2 else {}
+                        doing, mouse = describe(ev[1], args)
+                        self.loop.call_soon_threadsafe(lambda d=doing, t=ev[1], m=mouse: progress(
+                            "working", d, tool=t, mouse=m, transcript=text))
+                        if (kind := notice_kind(ev[1])) and not self.tools.cancelled(SESSION):
+                            self._show(doing, kind, always=True)      # actions show on the OSD with the bubble up too
+                        if on_phone:
+                            step_done()
+                            step.append((f"s{next(steps)}", _step_label(ev[1], doing, args=args, guard=guard), ev[1]))
+                            activity(step[0][0], "start", *step[0][1:])
+                    elif ev[0] == "switch":
+                        self.loop.call_soon_threadsafe(lambda d=ev[1]: progress("thinking", d))
+                        if on_phone:
+                            step_done()
+                            activity(f"s{next(steps)}", "switch", str(ev[1]))
+                    elif ev[0] == "say":
+                        said = ev[1]
+            finally:
+                if on_phone:
+                    step_done()
             return said
 
         try:
@@ -1448,7 +1505,8 @@ class Daemon:
             self._history({"at": time.time(), "source": source, "transcript": text,
                            "reply": "(timed out)" if timed_out else "(cancelled)",
                            "tools": tools, "heard_s": heard_s, "think_s": round(time.perf_counter() - t0, 2),
-                           "brain": "codex" if self.brain.using_backup else "claude"})
+                           "brain": "codex" if self.brain.using_backup else "claude",
+                           **({"blindfold": True} if blind else {}), **self._phone_tag(turn)})
             if not self.listening:            # the talk key may already have started the next listen
                 if not (blind and self._blind_end(False, f"timed out after {BLINDFOLD_TIMEOUT}s" if timed_out else "cancelled")):
                     self.idle("cancelled")
@@ -1469,7 +1527,8 @@ class Daemon:
         self.tools.replied(SESSION, reply)
         self._history({"at": time.time(), "source": source, "transcript": text, "reply": reply, "tools": tools,
                        "heard_s": heard_s, "think_s": round(think_s, 2),
-                       "brain": "codex" if self.brain.using_backup else "claude"})
+                       "brain": "codex" if self.brain.using_backup else "claude",
+                       **({"blindfold": True} if blind else {}), **self._phone_tag(turn)})
         if blind:
             self._blind_end(*blindfold_result(reply))
         elif reply:
@@ -1478,6 +1537,11 @@ class Daemon:
             if turn and turn.origin == "phone" and self.phone:
                 self.phone.reply(turn, "")
             self.idle()
+
+    def _activity(self, turn: Turn, step_id: str, phase: str, label: str, tool: str) -> None:
+        """One step of a phone turn's work, to that phone (on the loop; nothing once it was stopped)."""
+        if self.phone and turn.open and not self.tools.cancelled(SESSION):
+            self.phone.activity(turn, step_id, phase, label, tool)
 
     async def _say(self, text: str, turn: Turn | None) -> None:
         """The reply to a turn: a phone's is shown on the phone as text (it may read it out itself), not spoken here."""
@@ -1668,6 +1732,12 @@ class Daemon:
                            ask=ask_id(self.tools.confirmations.batch(SESSION)))
         else:
             self.set_state("idle", detail)
+
+    def _phone_tag(self, turn: Turn | None) -> dict:
+        """What a phone turn's history line carries, so `history.get` gives each phone its own exchanges."""
+        if turn and turn.origin == "phone":
+            return {"device": turn.device, "turnId": turn.id, "sessionId": self.session_id}
+        return {}
 
     def _history(self, record: dict) -> None:
         """One line in history.jsonl. An exchange had with memory on and memory.extract true carries its
@@ -1984,7 +2054,7 @@ class Daemon:
         engine = self._proactive
         if engine is None:                      # turned off while this waited for the lock
             reply = "My briefings are off."
-            self._briefed(text, source, heard_s, t0, reply, "none")
+            self._briefed(text, source, heard_s, t0, reply, "none", turn)
             await self._say(reply, turn)
             return
         self.set_state("thinking", text, transcript=text)
@@ -2007,7 +2077,8 @@ class Daemon:
                 if self._brief_token is token:
                     self._brief_token = None
                 self._history({"at": time.time(), "source": source, "transcript": text, "reply": "(cancelled)",
-                               "tools": [], "heard_s": heard_s, "proactive": ["briefing"], "brain": "none"})
+                               "tools": [], "heard_s": heard_s, "proactive": ["briefing"], "brain": "none",
+                               **self._phone_tag(turn)})
                 if not self.listening:
                     self.idle("cancelled")
                 return
@@ -2015,7 +2086,7 @@ class Daemon:
             reply, brain = b.text, b.brain
 
             def heard() -> None:
-                self._briefed(text, source, heard_s, t0, reply, brain)
+                self._briefed(text, source, heard_s, t0, reply, brain, turn)
             if turn and turn.origin == "phone":
                 heard()
                 await self._say(reply, turn)
@@ -2033,13 +2104,14 @@ class Daemon:
         return (b is not None and self._brief_token is token and not self.listening and self._proactive is engine
                 and memory.enabled() and memory.generation() == b.gen and proactive.briefing_on(self.settings))
 
-    def _briefed(self, text: str, source: str, heard_s, t0: float, reply: str, brain: str) -> None:
+    def _briefed(self, text: str, source: str, heard_s, t0: float, reply: str, brain: str,
+                 turn: Turn | None = None) -> None:
         """A briefing is being heard: kept in the history and told to the brain with the next message."""
         log.info("briefing (%.2fs, %s): %s", time.perf_counter() - t0, brain, reply)
         self.tools.replied(SESSION, reply)
         self._history({"at": time.time(), "source": source, "transcript": text, "reply": reply, "tools": [],
                        "heard_s": heard_s, "think_s": round(time.perf_counter() - t0, 2),
-                       "proactive": ["briefing"], "brain": brain})
+                       "proactive": ["briefing"], "brain": brain, **self._phone_tag(turn)})
         self._earlier += (f"The user asked {text!r} and you gave this briefing: {reply!r}",)
 
     # --- server -------------------------------------------------------------------------------
