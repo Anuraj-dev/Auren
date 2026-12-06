@@ -58,7 +58,7 @@ SETTLE = 3.0                    # seconds the daemon must have been clear before
 QUIET_BACKOFF = 10.0            # after a quiet rule held, seconds before the rules are asked again
 SAVE_PRESENT_EVERY = 300.0      # last_present is written at most this often (it's kept in memory meanwhile)
 COMPOSED_FOR = 600.0            # a briefing written but not yet said is kept this long
-POLLED = ("jobs", "jobs_polled", "battery_warned")     # what an events poll changes in the record
+POLLED = ("jobs", "jobs_told", "jobs_polled", "battery_warned")     # what an events poll changes in the record
 # Said instead of an item whose text holds a saved secret's value.
 JOB_SYSTEM = """A coding agent the user started has finished. From the end of its screen, tell the user what it
 found or did, in one or two short spoken sentences: the actual result (the numbers, names or outcome they

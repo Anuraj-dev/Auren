@@ -684,11 +684,11 @@ def test_a_reminder_or_a_job_that_holds_a_secret_is_said_plainly():
 
 # --- events -------------------------------------------------------------------------------------------
 
-def test_an_agent_job_is_told_each_time_it_finishes_and_a_command_job_once():
+def test_an_agent_job_is_told_each_time_auren_gives_it_work_and_a_command_job_once():
     w = World()
     ev = w.events(since=50)
     state = record.fresh()
-    w.jobs = {"fixer": {"kind": "claude", "pane_id": "p1", "started": 1},
+    w.jobs = {"fixer": {"kind": "claude", "pane_id": "p1", "started": 1, "asked": 1},
               "build": {"kind": None, "pane_id": "p2", "started": 2},
               "old": {"kind": None, "pane_id": "p3", "started": 3}}
     w.statuses = {"p1": "working"}
@@ -699,13 +699,18 @@ def test_an_agent_job_is_told_each_time_it_finishes_and_a_command_job_once():
     got = [x["text"] for x in ev.poll(state, 145)]
     assert got == ["The Claude job fixer has finished.", "The build command failed, with exit code 2."]
     assert ev.poll(state, 190) == []                 # once
+    w.statuses = {"p1": "working"}                   # the user types a follow-up into the agent themselves
+    ev.poll(state, 200)
+    w.statuses = {"p1": "idle"}
+    assert ev.poll(state, 210) == []                 # their own reply: not told again
+    w.jobs["fixer"]["asked"] = 220                   # Auren gives it more work (prompt_agent)
     w.statuses = {"p1": "working"}
     ev.poll(state, 235)
     w.statuses = {"p1": "done"}
     assert [x["text"] for x in ev.poll(state, 280)] == ["The Claude job fixer has finished."]
     w.jobs = {}
     ev.poll(state, 325)
-    assert state["jobs"] == {}                       # closed jobs are forgotten
+    assert state["jobs"] == {} and state["jobs_told"] == {}     # closed jobs are forgotten
     assert [r["text"] for r in state["recent"]] == ["The Claude job fixer has finished.",
                                                      "The build command failed, with exit code 2.",
                                                      "The Claude job fixer has finished."]
@@ -719,7 +724,7 @@ def test_a_job_that_started_and_ended_between_two_polls_is_told():
               "waited": {"kind": None, "pane_id": "p2", "started": 60}}
     w.screens = {"p1": "AUREN_EXIT=0\n", "p2": "AUREN_EXIT=0\n"}
     assert [x["text"] for x in ev.poll(state, 200)] == ["The quick command has finished."]
-    w.jobs["agent"] = {"kind": "codex", "pane_id": "p3", "started": 220}
+    w.jobs["agent"] = {"kind": "codex", "pane_id": "p3", "started": 220, "asked": 220}
     w.statuses = {"p3": "idle"}
     assert [x["text"] for x in ev.poll(state, 245)] == ["The Codex job agent has finished."]
     assert state["jobs_polled"] == 245
@@ -991,7 +996,7 @@ def test_a_written_briefing_that_holds_a_secret_isn_t_used():
 @linux
 def test_job_news_goes_in_the_briefing_once():
     w = World()
-    w.jobs = {"fixer": {"kind": "claude", "pane_id": "p1", "started": 1}}
+    w.jobs = {"fixer": {"kind": "claude", "pane_id": "p1", "started": 1, "asked": 1}}
     w.statuses = {"p1": "working"}
     w.locked = True                                                    # nobody here yet
     host, one = Host(interrupts=False), FakeOneOff()
@@ -1699,7 +1704,8 @@ def test_a_finished_agent_says_what_it_found_not_only_that_it_finished():
     """"Update me when it's done": the agent's last reply (after the task's echo) goes to a summarizer, and
     the result is said with the finish. Without a summary (none, or it fails), only the finish is said."""
     w = World()
-    w.jobs = {"project-count": {"kind": "claude", "pane_id": "p1", "task": "Count my projects", "started": 1}}
+    w.jobs = {"project-count": {"kind": "claude", "pane_id": "p1", "task": "Count my projects", "started": 1,
+                                  "asked": 1}}
     w.screens = {"p1": "> Count my projects\nI looked in ~/Projects.\nYou have 14 projects: 9 active, 5 archived.\n"}
     asked = []
 

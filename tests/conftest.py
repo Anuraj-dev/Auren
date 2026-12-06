@@ -12,6 +12,13 @@ def _own_config(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_herdr_jobs(tmp_path_factory, monkeypatch):
+    """Tests never read or write the developer's own herdr-jobs.json (prompt_agent marks jobs in it)."""
+    from auren.hands import herdr
+    monkeypatch.setattr(herdr, "STATE", tmp_path_factory.mktemp("state") / "herdr-jobs.json")
+
+
+@pytest.fixture(autouse=True)
 def _no_old_voice_model(tmp_path_factory, monkeypatch):
     """Tests never delete the developer's own old voice model (voice.retire_old_model)."""
     from auren import voice

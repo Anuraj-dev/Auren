@@ -7,7 +7,9 @@ command job's screen is read only until its exit is known.
   that was seen running and now shows its exit marker has finished (exit 0) or failed. One already over
   when first seen is told only if it started after the previous poll (or, with none, after the loop
   started): it ran between two polls. One that started earlier was likely waited for and told in the
-  reply. An agent can be given more work and finish again: each time is told. A herdr-jobs.json that
+  reply. An agent job is told only for work Auren gave it (its record's `asked`, newer than the last one
+  told, kept in the record's `jobs_told`): the user can go on typing to the agent themselves, and those
+  replies are theirs, not news. Each time Auren gives it more work, its finish is told. A herdr-jobs.json that
   can't be read or parsed (it is being rewritten) keeps the previous observation: nothing is forgotten,
   and a poll where herdr or a pane couldn't be read doesn't count as one (`jobs_polled` stays), so a job
   that ran meanwhile is still news next time. A job's name is in its text and in `job`, never in a key:
@@ -114,16 +116,19 @@ class Events:
         if not isinstance(records, dict):
             return []                             # unreadable now: keep what was seen
         seen: dict = state.setdefault("jobs", {})
+        told: dict = state.setdefault("jobs_told", {})
         since = state.get("jobs_polled") or self.since
         keys = {_key(name, rec): (name, rec) for name, rec in records.items() if isinstance(rec, dict)}
         for k in [k for k in seen if k not in keys]:
             del seen[k]                           # closed, or a new job took the name
+        for k in [k for k in told if k not in keys]:
+            del told[k]
         out: list[dict] = []
-        if self._job_events(keys, seen, since, now, out):
+        if self._job_events(keys, seen, told, since, now, out):
             state["jobs_polled"] = now            # every job was read: the next poll looks from here
         return out
 
-    def _job_events(self, keys: dict, seen: dict, since: float, now: float, out: list[dict]) -> bool:
+    def _job_events(self, keys: dict, seen: dict, told: dict, since: float, now: float, out: list[dict]) -> bool:
         """What finished, into `out`. False if herdr or a pane couldn't be read (try again next time)."""
         statuses = None
         whole = True
@@ -140,8 +145,11 @@ class Events:
                     seen.pop(key, None)           # the agent is gone (its tab was closed)
                     continue
                 if (before == "working" or new) and now_is in ("idle", "done"):
-                    # Told once per piece of work: it may be given more (prompt_agent) and finish again.
                     seen[key] = "idle"
+                    asked = _num(rec.get("asked"))
+                    if asked <= told.get(key, 0):
+                        continue                  # the user's own follow-up, or work already told
+                    told[key] = asked             # once per piece of work Auren gave it (prompt_agent)
                     said = f"{_who(name, rec)} has finished."
                     if answer := self._answer(rec):
                         said += " " + answer
@@ -229,11 +237,15 @@ def _key(name: str, rec: dict) -> str:
     return hashlib.sha256(f"{name}@{rec.get('started', 0)}".encode()).hexdigest()[:12]
 
 
-def _started(rec: dict) -> float:
+def _num(value) -> float:
     try:
-        return float(rec.get("started") or 0)
+        return float(value or 0)
     except (TypeError, ValueError):
         return 0.0
+
+
+def _started(rec: dict) -> float:
+    return _num(rec.get("started"))
 
 
 def _who(name: str, rec: dict) -> str:
