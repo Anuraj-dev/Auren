@@ -7,22 +7,27 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +50,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,6 +61,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -71,6 +85,7 @@ import app.auren.phone.LinkKind
 import app.auren.phone.Remote
 import app.auren.phone.ScreenStream
 import app.auren.phone.Who
+import kotlinx.coroutines.delay
 
 internal enum class CaptionKind { LISTENING, THINKING, SPEAKING, AWAITING, ERROR }
 
@@ -106,8 +121,11 @@ fun LiveModeScreen(
     val link by Remote.link.collectAsStateWithLifecycle()
     val st by Remote.state.collectAsStateWithLifecycle()
     val lines by Remote.lines.collectAsStateWithLifecycle()
+    val liveSteps by Remote.liveSteps.collectAsStateWithLifecycle()
     val caps by Remote.caps.collectAsStateWithLifecycle()
+    val talk by Remote.talk.collectAsStateWithLifecycle()
     val level by Remote.level.collectAsStateWithLifecycle()
+    val speaking by Remote.speaker.speaking.collectAsStateWithLifecycle()
     val conversation by Remote.conversation.collectAsStateWithLifecycle()
     val screen by ScreenStream.status.collectAsStateWithLifecycle()
     val connected = link.kind == LinkKind.CONNECTED
@@ -116,13 +134,44 @@ fun LiveModeScreen(
     var captions by rememberSaveable { mutableStateOf(true) }
     var typing by remember { mutableStateOf(false) }
     var started by rememberSaveable { mutableStateOf(false) }
+
+    val initialReplyId = rememberSaveable { lines.lastOrNull { it.who == Who.AUREN }?.id.orEmpty() }
+    val lastReply = remember(lines) { lines.lastOrNull { it.who == Who.AUREN } }
+    val sessionReply = lastReply?.takeIf { it.id != initialReplyId && it.text.isNotBlank() }
+
+    val mood = moodOf(st.state, st.awaiting, connected).let { m ->
+        when {
+            m == Mood.OFF || m == Mood.AWAITING || m == Mood.ERROR -> m
+            speaking -> Mood.SPEAKING
+            talk != null && m == Mood.IDLE -> Mood.LISTENING
+            else -> m
+        }
+    }
+    val busy = mood == Mood.THINKING || mood == Mood.WORKING || mood == Mood.SPEAKING
+
     val caption = rememberCaption()
-    val lastReply = remember(lines) { lines.lastOrNull { it.who == Who.AUREN }?.text?.trim().orEmpty() }
-    val topReply = if (st.state == "speaking" && st.detail.isNotBlank()) st.detail else lastReply
-    val centerCaption = caption?.takeIf { it.kind != CaptionKind.SPEAKING }
-    val compactCaption = caption ?: lastReply.takeIf { it.isNotBlank() }?.let { Caption(CaptionKind.SPEAKING, it) }
-    val mood = moodOf(st.state, st.awaiting, connected)
-    val busy = st.state == "thinking" || st.state == "working" || st.state == "speaking"
+    val bubbleCaption: Caption? = when {
+        st.awaiting && st.question.isNotBlank() -> Caption(CaptionKind.AWAITING, st.question)
+        mood == Mood.ERROR -> Caption(CaptionKind.ERROR, "Oops: " + st.detail.ifBlank { "something went wrong" })
+        mood == Mood.THINKING || mood == Mood.WORKING -> Caption(
+            CaptionKind.THINKING,
+            liveSteps.lastOrNull()?.label?.takeIf { it.isNotBlank() } ?: st.tool.ifBlank { "Thinking…" },
+            st.transcript,
+        )
+        mood == Mood.SPEAKING -> {
+            val spoken = st.detail.ifBlank { sessionReply?.text.orEmpty() }
+            if (spoken.isNotBlank()) Caption(CaptionKind.SPEAKING, spoken) else null
+        }
+        st.state == "listening" && st.detail.isNotBlank() -> Caption(CaptionKind.LISTENING, st.detail)
+        sessionReply != null -> Caption(CaptionKind.SPEAKING, sessionReply.text)
+        caption != null -> caption
+        mood == Mood.LISTENING -> Caption(CaptionKind.LISTENING, "Listening…")
+        else -> null
+    }
+    val replyKey = when (bubbleCaption?.kind) {
+        CaptionKind.SPEAKING -> sessionReply?.id ?: bubbleCaption.text
+        else -> ""
+    }
 
     WatchScreen(active = watch && canWatch)
     // Like a call: it listens as soon as the PC is there, once per visit.
@@ -172,49 +221,50 @@ fun LiveModeScreen(
                             blindfold = st.blindfold, onTap = if (busy) stop else null)
                         Spacer(Modifier.size(12.dp))
                         Box(Modifier.weight(1f)) {
-                            if (captions) Bubble(compactCaption, st.ask, busy, compact = true)
+                            if (captions) Bubble(bubbleCaption, st.ask, busy, compact = true, typeKey = replyKey)
                         }
                     }
                 }
             } else {
                 Column(
-                    Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                    Modifier.fillMaxSize().padding(horizontal = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    if (captions && topReply.isNotBlank()) {
-                        TopReplyCard(
-                            text = topReply,
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        )
-                    }
-                    Column(
-                        Modifier.weight(1f).fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                    // Desktop-style bubble anchored right over Auren's antenna & head.
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 68.dp, max = 186.dp)
+                            .offset(y = 24.dp),
+                        contentAlignment = Alignment.BottomCenter,
                     ) {
-                        Box(Modifier.heightIn(min = 52.dp, max = 124.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.BottomCenter) {
-                            if (captions) Bubble(centerCaption, st.ask, busy, compact = false)
+                        if (captions) {
+                            Bubble(bubbleCaption, st.ask, busy, compact = false, typeKey = replyKey, tailDown = true)
                         }
-                        Spacer(Modifier.height(14.dp))
-                        Visor(
-                            mood,
-                            level,
-                            Modifier.size(width = 256.dp, height = 221.dp),
-                            framing = Framing.COMPANION,
-                            blindfold = st.blindfold,
-                            onTap = if (busy) stop else null,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            when {
-                                !connected -> "Connecting to your PC…"
-                                busy -> "Tap Auren to stop"
-                                conversation -> "Just talk"
-                                else -> "Paused"
-                            },
-                            color = Live.Muted, fontSize = 13.sp,
-                        )
                     }
+                    Visor(
+                        mood,
+                        level,
+                        Modifier
+                            .widthIn(max = 390.dp)
+                            .fillMaxWidth()
+                            .aspectRatio(Framing.FULL.w / Framing.FULL.h),
+                        framing = Framing.FULL,
+                        blindfold = st.blindfold,
+                        onTap = if (busy) stop else null,
+                    )
+                    Text(
+                        when {
+                            !connected -> "Connecting to your PC…"
+                            busy -> "Tap Auren to stop"
+                            conversation -> "Just talk"
+                            else -> "Paused"
+                        },
+                        color = Live.Muted,
+                        fontSize = 13.sp,
+                        modifier = Modifier.offset(y = (-6).dp),
+                    )
                 }
             }
         }
@@ -254,23 +304,6 @@ fun LiveModeScreen(
     }
 }
 
-@Composable
-private fun TopReplyCard(text: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier
-            .widthIn(max = 460.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Live.Surface)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Caps("Auren", Live.Muted, size = 10)
-        Spacer(Modifier.height(4.dp))
-        Column(Modifier.heightIn(max = 156.dp).verticalScroll(rememberScrollState())) {
-            RichText(text, color = Live.Text)
-        }
-    }
-}
-
 /** A toggle: filled when on. */
 @Composable
 private fun Toggle(label: String, on: Boolean, onClick: () -> Unit, glyph: @Composable (Color) -> Unit) {
@@ -285,39 +318,108 @@ private fun Toggle(label: String, on: Boolean, onClick: () -> Unit, glyph: @Comp
     ) { glyph(if (on) Live.Bg else Live.Muted) }
 }
 
-/** Auren's words over the mascot: what it hears, does, says, asks, or what went wrong. */
+/** Auren's words over the mascot: desktop-style bubble that types out responses and scrolls upward. */
 @Composable
-private fun Bubble(caption: Caption?, ask: String, busy: Boolean, compact: Boolean) {
+private fun Bubble(
+    caption: Caption?,
+    ask: String,
+    busy: Boolean,
+    compact: Boolean,
+    typeKey: String = "",
+    tailDown: Boolean = false,
+) {
     AnimatedVisibility(
         caption != null,
         enter = fadeIn() + slideInVertically { it / 4 },
         exit = fadeOut() + slideOutVertically { it / 4 },
     ) {
         val c = caption ?: return@AnimatedVisibility
-        Column(
-            Modifier.widthIn(max = 420.dp).clip(RoundedCornerShape(22.dp)).background(Live.Surface)
-                .animateContentSize().padding(horizontal = 18.dp, vertical = 14.dp),
-            horizontalAlignment = if (compact) Alignment.Start else Alignment.CenterHorizontally,
-        ) {
-            val align = if (compact) TextAlign.Start else TextAlign.Center
-            if (c.heard.isNotBlank()) {
-                Text("“${c.heard}”", color = Live.Muted, fontSize = 14.sp, fontStyle = FontStyle.Italic,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = align)
-                Spacer(Modifier.height(6.dp))
+        val isReply = c.kind == CaptionKind.SPEAKING && typeKey.isNotEmpty()
+        var revealed by remember(typeKey, c.text) { mutableIntStateOf(if (isReply) 0 else c.text.length) }
+        LaunchedEffect(typeKey, c.text) {
+            if (!isReply) {
+                revealed = c.text.length
+                return@LaunchedEffect
             }
-            Text(
-                c.text,
-                color = if (c.kind == CaptionKind.ERROR) Live.Red else Live.Text,
-                fontSize = if (compact) 15.sp else 18.sp, lineHeight = if (compact) 21.sp else 25.sp,
-                maxLines = if (compact) 3 else 4, overflow = TextOverflow.Ellipsis, textAlign = align,
-            )
-            if (c.kind == CaptionKind.AWAITING) {
-                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Pill("Yes", { Remote.answer(true, ask) }, fill = Live.Accent)
-                    Pill("No", { Remote.answer(false, ask) }, fill = Live.Press)
+            val total = c.text.length
+            val step = ((total / 90).coerceIn(1, 3))
+            while (revealed < total) {
+                revealed = (revealed + step).coerceAtMost(total)
+                delay(22L)
+            }
+        }
+        val visibleText = if (isReply) c.text.take(revealed) else c.text
+        val scroll = rememberScrollState()
+        LaunchedEffect(visibleText.length) {
+            if (scroll.maxValue > 0) scroll.animateScrollTo(scroll.maxValue)
+        }
+        val mutedBody = c.kind == CaptionKind.THINKING || (c.kind == CaptionKind.LISTENING && c.text == "Listening…")
+        val borderColor = Au.CobaltLight.copy(alpha = 0.55f)
+
+        Column(horizontalAlignment = if (compact) Alignment.Start else Alignment.CenterHorizontally) {
+            Column(
+                Modifier
+                    .widthIn(max = if (compact) 420.dp else 320.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Live.Raised.copy(alpha = 0.96f))
+                    .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+                    .animateContentSize()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalAlignment = if (compact) Alignment.Start else Alignment.CenterHorizontally,
+            ) {
+                val align = if (compact) TextAlign.Start else TextAlign.Center
+                if (c.heard.isNotBlank()) {
+                    Text(
+                        "“${c.heard}”",
+                        color = Live.Muted,
+                        fontSize = 13.sp,
+                        fontStyle = FontStyle.Italic,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = align,
+                    )
+                    Spacer(Modifier.height(4.dp))
                 }
-            } else if (busy && !compact) {
-                Text("Tap to stop", color = Live.Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                Box(Modifier.heightIn(max = if (compact) 72.dp else 118.dp).verticalScroll(scroll)) {
+                    Text(
+                        visibleText,
+                        color = when {
+                            c.kind == CaptionKind.ERROR -> Live.Red
+                            mutedBody -> Live.Muted
+                            else -> Live.Text
+                        },
+                        fontStyle = if (mutedBody) FontStyle.Italic else FontStyle.Normal,
+                        fontSize = if (compact) 14.5.sp else 16.sp,
+                        lineHeight = if (compact) 20.sp else 22.sp,
+                        textAlign = align,
+                    )
+                }
+                if (c.kind == CaptionKind.AWAITING) {
+                    Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Pill("Yes", { Remote.answer(true, ask) }, fill = Live.Accent)
+                        Pill("No", { Remote.answer(false, ask) }, fill = Live.Press)
+                    }
+                } else if (busy && !compact && c.kind != CaptionKind.SPEAKING) {
+                    Text("Tap to stop", color = Live.Muted, fontSize = 11.5.sp, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+            if (tailDown && !compact) {
+                Canvas(Modifier.width(14.dp).height(8.dp).offset(y = (-1).dp)) {
+                    val fill = Live.Raised.copy(alpha = 0.96f)
+                    val p = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width, 0f)
+                        lineTo(size.width / 2f, size.height)
+                        close()
+                    }
+                    drawPath(p, fill)
+                    val edge = Path().apply {
+                        moveTo(0f, 0f)
+                        lineTo(size.width / 2f, size.height)
+                        lineTo(size.width, 0f)
+                    }
+                    drawPath(edge, borderColor, style = Stroke(1.dp.toPx()))
+                }
             }
         }
     }
@@ -335,7 +437,15 @@ private fun TypeMessage(send: (String) -> Unit) {
     ) {
         OutlinedTextField(
             text, { text = it },
-            Modifier.weight(1f).focusRequester(focus),
+            Modifier
+                .weight(1f)
+                .focusRequester(focus)
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isShiftPressed && text.isNotBlank()) {
+                        go()
+                        true
+                    } else false
+                },
             placeholder = { Text("Message Auren", color = Live.Faint) },
             shape = RoundedCornerShape(24.dp),
             maxLines = 4,

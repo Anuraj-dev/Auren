@@ -126,9 +126,18 @@ fun ScreenViewerScreen(
     val st by Remote.state.collectAsStateWithLifecycle()
     val talk by Remote.talk.collectAsStateWithLifecycle()
     val level by Remote.level.collectAsStateWithLifecycle()
+    val speaking by Remote.speaker.speaking.collectAsStateWithLifecycle()
     val conversation by Remote.conversation.collectAsStateWithLifecycle()
     val connected = link.kind == LinkKind.CONNECTED
     val caption = rememberCaption()
+    val miniMood = moodOf(st.state, st.awaiting, connected).let { m ->
+        when {
+            m == Mood.OFF || m == Mood.AWAITING || m == Mood.ERROR -> m
+            speaking -> Mood.SPEAKING
+            talk != null && m == Mood.IDLE -> Mood.LISTENING
+            else -> m
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(Live.Bg).systemBarsPadding()) {
         Row(
@@ -145,7 +154,7 @@ fun ScreenViewerScreen(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MiniVisor(moodOf(st.state, st.awaiting, connected), level, Modifier.size(44.dp), blindfold = st.blindfold)
+            MiniVisor(miniMood, level, Modifier.size(44.dp), blindfold = st.blindfold)
             Spacer(Modifier.width(12.dp))
             CaptionLine(caption, st.ask, Modifier.weight(1f))
         }

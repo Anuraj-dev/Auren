@@ -250,10 +250,10 @@ private class Rig {
 
     fun tick(dt: Float, mood: Mood, level: Float) {
         t += dt
-        // The phone rarely hears the PC's voice: while he speaks, a speech-like loudness keeps the equalizer alive.
-        val heard = if (mood == Mood.SPEAKING && level < 0.08f) {
-            (0.22f + 0.5f * pulse(2.9f) * pulse(1.27f, 0.3f) + 0.2f * pulse(6.1f, 0.15f)).coerceIn(0f, 1f)
-        } else level
+        // The phone rarely hears the PC's voice, and ambient room noise shouldn't freeze the mouth bars:
+        // always drive a speech cadence wave whenever speaking.
+        val speechWave = (0.34f + 0.44f * pulse(2.9f) * pulse(1.27f, 0.3f) + 0.22f * pulse(6.1f, 0.15f)).coerceIn(0f, 1f)
+        val heard = if (mood == Mood.SPEAKING) max(level, speechWave) else level
         lv = max(heard, lv - dt * 2.2f)
         val tx = when (mood) {
             Mood.THINKING -> if (osc(0.22f) > 0) 0.8f else -0.8f
