@@ -51,10 +51,11 @@ def _chose_obu() -> bool:
 
 def wanted() -> bool:
     """Whether the browser tools are, or are to be, abu. browser.use says so, or nothing here says Open Browser
-    Use: config.toml doesn't name it, Auren never installed its copy, and it works in no browser."""
+    Use: config.toml doesn't name it, Auren never installed its copy, no browser has its host manifest (whether
+    or not it works today), and it works in none."""
     from . import web
     return web.using_abu() or (supported() and not _chose_obu() and not os.access(obu.own_binary(), os.X_OK)
-                               and not obu.set_up_somewhere())
+                               and not any(obu.host_of(k) for k in browsers.KINDS) and not obu.set_up_somewhere())
 
 
 # --- the binary -----------------------------------------------------------------------------------
@@ -237,12 +238,19 @@ def setup(kind: browsers.Kind, open_store: bool = True, wait: float = 0, on_wait
     binary = _usable_binary()
     args = ["setup", kind.key, "--no-open"]     # Auren opens the store page: abu's guide is for Load unpacked
     host = host_of(kind)
-    if host is not None and Path(os.path.realpath(host)).is_relative_to(os.path.realpath(_data_home())):
-        args.append("--force")                  # a copy Auren put there before is Auren's to replace
+    if host is not None and (not host.exists()
+                             or Path(os.path.realpath(host)).is_relative_to(os.path.realpath(_data_home()))):
+        # A copy Auren put there before, or a program that is gone: remove that one entry so abu writes it again.
+        # Not --force: abu would apply it to every data folder of this browser, entries that aren't ours too.
+        manifest_path(kind).unlink(missing_ok=True)
     code, out, err = _run(binary, *args, timeout=60)
     if code != 0:
         raise SetupError(f"`abu {' '.join(args)}` failed: {(out + err).strip()}")
-    settings.save({"browser.use": "abu"})
+    if not registered(kind):                    # abu skips a Snap browser and still succeeds
+        raise SetupError(f"abu didn't register itself with {kind.name}: {(out + err).strip()}")
+    if not settings.save({"browser.use": "abu"}):
+        raise SetupError(f"{settings.CONFIG_FILE} has a mistake in it, so the switch to abu couldn't be saved: "
+                         "fix it and run this again")
     conn = connected(kind)
     loaded = conn is not None or bool(loaded_profiles(kind))
     opened = False

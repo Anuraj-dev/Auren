@@ -4,11 +4,12 @@ import hashlib
 import io
 import json
 import tarfile
+from pathlib import Path
 
 import pytest
 
 from auren import browser_cli, config, doctor, integrations, settings, setup, tools
-from auren.hands import abu_client, abu_setup, browsers, desktop, obu
+from auren.hands import abu, abu_client, abu_setup, browsers, desktop, obu
 
 BRAVE = browsers.BY_KEY["brave"]
 
@@ -123,10 +124,10 @@ def test_a_download_with_the_wrong_checksum_is_not_installed(fresh, monkeypatch)
 
 def test_an_abu_on_path_is_used_and_not_downloaded(fresh, monkeypatch):
     fetched = release(monkeypatch)
-    fresh["path"]["abu"] = "/usr/bin/abu"
+    fresh["path"]["abu"] = "/bin/sh"
     fresh["loaded"] = "loaded"
     result = abu_setup.setup(BRAVE)
-    assert fetched == [] and result.binary == "/usr/bin/abu" and result.loaded
+    assert fetched == [] and result.binary == "/bin/sh" and result.loaded
     assert fresh["spawned"] == []                       # the extension is there: no store page
 
 
@@ -145,13 +146,64 @@ def test_a_failed_registration_leaves_browser_use_alone(fresh):
     assert settings.current()["browser.use"] == "obu" and fresh["spawned"] == []
 
 
-def test_a_host_entry_auren_wrote_before_is_replaced(fresh):
-    fresh["path"]["abu"] = "/usr/bin/abu"
+@pytest.mark.parametrize("target", ["auren's own", "gone"])
+def test_an_old_host_entry_is_removed_and_written_again_without_force(fresh, monkeypatch, target):
+    fresh["path"]["abu"] = "/bin/sh"                          # any program that exists
     manifest = abu_setup.manifest_path(BRAVE)
     manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps({"path": str(abu_setup.own_binary())}))
+    old = str(abu_setup.own_binary()) if target == "auren's own" else "/gone/abu"
+    manifest.write_text(json.dumps({"path": old}))
+    before, run = [], abu_setup._run
+    monkeypatch.setattr(abu_setup, "_run", lambda b, *a, **k: before.append(manifest.exists()) or run(b, *a, **k))
     abu_setup.setup(BRAVE, open_store=False)
-    assert ("/usr/bin/abu", "setup", "brave", "--no-open", "--force") in fresh["calls"]
+    assert ("/bin/sh", "setup", "brave", "--no-open") in fresh["calls"]
+    assert False in before and abu_setup.host_of(BRAVE) == Path("/bin/sh")
+    assert settings.current()["browser.use"] == "abu"
+
+
+def test_someone_elses_working_host_entry_is_left_alone(fresh):
+    fresh["path"]["abu"], fresh["setup_fails"] = "/bin/sh", "Brave: not registered, starts another program"
+    manifest = abu_setup.manifest_path(BRAVE)
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"path": "/bin/true"}))
+    with pytest.raises(obu.SetupError, match="starts another program"):
+        abu_setup.setup(BRAVE, open_store=False)
+    assert abu_setup.host_of(BRAVE) == Path("/bin/true")
+
+
+def test_an_open_browser_use_manifest_keeps_an_install_on_it(fresh):
+    assert abu_setup.wanted()
+    manifest = obu.manifest_path(BRAVE)                       # its program is gone: broken, but still theirs
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps({"path": "/gone/obu"}))
+    assert not abu_setup.wanted()
+
+
+def test_nothing_is_switched_unless_abu_registered(fresh):
+    fresh["path"]["abu"] = "/gone/abu"                        # its entry names a program that isn't there
+    with pytest.raises(obu.SetupError, match="didn't register"):
+        abu_setup.setup(BRAVE, open_store=False)
+    assert settings.current()["browser.use"] == "obu"
+
+
+def test_a_config_with_a_mistake_is_not_reported_as_switched(fresh):
+    fresh["path"]["abu"] = "/bin/sh"
+    config_says("[browser\n")
+    with pytest.raises(obu.SetupError, match="couldn't be saved"):
+        abu_setup.setup(BRAVE, open_store=False)
+
+
+def test_with_nothing_connected_the_browser_abu_is_registered_with_is_started(fresh, monkeypatch):
+    other = next(k for k in browsers.KINDS if k != BRAVE)
+    monkeypatch.setattr(browsers, "installed", lambda kind: kind in (BRAVE, other))
+    monkeypatch.setattr(browsers, "default_kind", lambda: None)              # Firefox
+    assert abu._startable() is None
+    monkeypatch.setattr(abu_setup, "registered", lambda kind: kind == BRAVE)
+    assert abu._startable() == BRAVE
+    monkeypatch.setattr(browsers, "default_kind", lambda: other)             # a default abu isn't set up in
+    assert abu._startable() == BRAVE
+    monkeypatch.setattr(abu_setup, "registered", lambda kind: True)
+    assert abu._startable() == other
 
 
 def test_auren_browser_setup_and_status_on_a_new_install(fresh, monkeypatch, capsys):
@@ -196,7 +248,7 @@ def test_before_setup_the_tools_say_so_without_naming_open_browser_use(fresh):
 def test_an_abu_the_user_connected_themselves_is_still_set_up_for_auren(fresh, monkeypatch, tmp_path, capsys):
     host = abu_client.Host("k", "brave", "Brave", "Default", "Me", "", str(fresh["brave"]), True, 1, "/s")
     monkeypatch.setattr(abu_client, "connections", lambda: [host])
-    fresh["path"]["abu"] = "/usr/bin/abu"
+    fresh["path"]["abu"] = "/bin/sh"
     assert browser_cli.main([]) == 1
     assert "Browser tools: not set up" in capsys.readouterr().out
     rt = tools.Runtime(tmp_path / "t.sock")

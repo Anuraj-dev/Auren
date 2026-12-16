@@ -132,6 +132,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(abu.abu_client, "connections", lambda: list(w.hosts))
     monkeypatch.setattr(abu, "_conn", conn)
     monkeypatch.setattr(abu.browsers, "default_kind", lambda: w.default)
+    monkeypatch.setattr(abu.abu_setup, "registered", lambda kind: False)     # not this machine's own entries
     monkeypatch.setattr(abu.browsers, "running", lambda kind: w.running)
     monkeypatch.setattr(abu.obu_hosts, "open_in", w.open_in)
     monkeypatch.setattr(abu.obu_hosts, "find_profile", w.find_profile)

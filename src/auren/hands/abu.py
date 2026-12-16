@@ -37,7 +37,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .. import safety
-from . import abu_client, browsers, desktop, screen
+from . import abu_client, abu_setup, browsers, desktop, screen
 from . import browser as obu_browser
 from . import obu as obu_hosts
 from .browser import RISKY_CLICK, BrowserError  # noqa: F401 - same as Open Browser Use's
@@ -120,12 +120,20 @@ def _connected(want_kind: browsers.Kind | None, profile: str) -> list[abu_client
                                         h.profile_dir != _last_used(h)))
 
 
+def _startable() -> browsers.Kind | None:
+    """The browser to start when none is connected and none is named: the default one, unless abu is registered
+    with another and not with it (a Firefox default, or abu set up elsewhere)."""
+    default = browsers.default_kind()
+    ready = [k for k in browsers.KINDS if browsers.installed(k) and abu_setup.registered(k)]
+    return default if default in ready or not ready else ready[0]
+
+
 def _target(name: str | None) -> abu_client.Host | obu_hosts.Target:
     """The connected profile to work in, or which one to start. Bookmarks can be read before starting it."""
     want_kind, profile = _wanted(name)
     if hosts := _connected(want_kind, profile):
         return hosts[0]
-    kind = want_kind or browsers.default_kind()
+    kind = want_kind or _startable()
     if kind is None:
         raise BrowserError("no browser is connected to abu: open one where abu's extension is loaded (auren browser)")
     prof = None
