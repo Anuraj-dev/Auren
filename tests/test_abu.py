@@ -263,21 +263,21 @@ def test_a_browser_that_isnt_known_is_an_error(world):
 def test_nothing_connected_without_starting_points_at_abu_setup(world):
     world.hosts = []
     world.default = BRAVE
-    with pytest.raises(abu.BrowserError, match=r"abu setup brave.*abu doctor"):
+    with pytest.raises(abu.BrowserError, match=r"auren browser setup brave.*check with: auren browser"):
         abu._choose(start=False)
     assert world.opened == []
 
 
 def test_no_default_browser_and_nothing_connected_points_at_abu_doctor(world):
     world.hosts = []
-    with pytest.raises(abu.BrowserError, match="abu doctor"):
+    with pytest.raises(abu.BrowserError, match="auren browser"):
         abu._choose(start=False)
 
 
 def test_a_running_browser_without_the_extension_is_not_started_again(world):
     world.hosts = []
     world.default, world.running = BRAVE, True
-    with pytest.raises(abu.BrowserError, match="abu setup brave"):
+    with pytest.raises(abu.BrowserError, match="auren browser setup brave"):
         abu._choose()
     assert world.opened == []
 
