@@ -42,16 +42,28 @@ def status_text(st: dict, alive: bool) -> str:
 
 
 def vpn_warn(st: dict) -> str:
-    """An installed VPN is off: phones reach the Mac only on this Wi-Fi for now."""
+    """An installed VPN is off: phones reach the Mac only on this Wi-Fi for now, unless another VPN is on."""
     missing = st.get("missing") or {}
+    active = [a.get("via") for a in st.get("addrs") or [] if a.get("ok") and a.get("via") in phone.VPN_NAMES]
     notes = []
     for via, name in phone.VPN_NAMES.items():
         why = missing.get(via, "")
         if not why or "isn't installed" in why:
             continue
+        if "same address" in why or "outside" in why or "interface" in why:
+            notes.append(f"{name}: {why}.")
+            continue
         turn_on = "its menu bar icon" if via == "tailscale" else "netbird up"
-        notes.append(f"{name} is off on this Mac: phones reach it only on this Wi-Fi for now. Turn it on ({turn_on})"
-                     " to use the phone from anywhere; phones find the Mac there by themselves.")
+        others = [phone.VPN_NAMES[o] for o in active if o != via]
+        if others:
+            notes.append(f"{name} is off on this Mac; phones reach it over {' and '.join(others)} for now."
+                         f" Turn it on ({turn_on}) to use it too.")
+        elif str(missing.get("lan", "")).startswith("off (phone.lan = false)"):
+            notes.append(f"{name} is off on this Mac, so phones can't reach it from elsewhere until it is on"
+                         f" ({turn_on}).")
+        else:
+            notes.append(f"{name} is off on this Mac: phones reach it only on this Wi-Fi for now. Turn it on"
+                         f" ({turn_on}) to use the phone from anywhere; phones find the Mac there by themselves.")
     return " ".join(notes)
 
 

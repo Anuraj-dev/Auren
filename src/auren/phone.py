@@ -35,6 +35,7 @@ import stat
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .config import CONFIG_DIR, RUNTIME_DIR, STATE_DIR
@@ -64,7 +65,7 @@ KINDS = ("text", "link", "image", "file")
 OVERLAY = ipaddress.ip_network("100.64.0.0/10")     # mesh-VPN addresses (Tailscale, NetBird): CGNAT range
 TAILNET = OVERLAY
 VPN_NAMES = {"tailscale": "Tailscale", "netbird": "NetBird"}
-VNPS = tuple(VPN_NAMES)
+VPNS = tuple(VPN_NAMES)
 PRIVATE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))  # RFC 1918
 # Interfaces that aren't the room's Wi-Fi or Ethernet: containers, bridges, VMs and VPN tunnels.
 VIRTUAL = ("docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "lxc", "lxd", "podman", "cni", "flannel",
@@ -512,10 +513,24 @@ def known_netbird() -> str | None:
     return known_vpn("netbird")
 
 
+def _probe_vpns() -> list[tuple[str, str | None, str]]:
+    """Ask each VPN CLI at the same time: one slow or hung CLI doesn't double the wait."""
+    probes = (("tailscale", tailscale_ip), ("netbird", netbird_ip))
+    with ThreadPoolExecutor(max_workers=len(probes)) as pool:
+        futures = [(via, pool.submit(probe)) for via, probe in probes]
+        out = []
+        for via, fut in futures:
+            try:
+                ip, why = fut.result()
+            except Exception as e:  # noqa: BLE001 - one broken probe doesn't hide the other path
+                ip, why = None, f"{via} probe failed ({type(e).__name__})"
+            out.append((via, ip, why))
+    return out
+
+
 def note_vpns() -> None:
     """Remember each active VPN address (the idle server needs them before a pairing starts)."""
-    for via, probe in (("tailscale", tailscale_ip), ("netbird", netbird_ip)):
-        ip, _ = probe()
+    for via, ip, _ in _probe_vpns():
         if ip and is_overlay(ip):
             remember_vpn(via, ip)
 
@@ -528,7 +543,7 @@ def reach(addrs: list[dict]) -> list[dict]:
     out = list(addrs)
     live = {a.get("via") for a in addrs}
     seen = {a.get("ip") for a in addrs}
-    for via in VNPS:
+    for via in VPNS:
         if via in live:
             continue
         ip = known_vpn(via)
@@ -590,38 +605,45 @@ def pick_lan(links: list[dict], real=on_hardware) -> list[str]:
 
 
 def vpn_links(bound: list[dict]) -> list[dict]:
-    """VPN paths for firewall rules from the bound addresses ([{"ip", "via"}]): for each active VPN whose
-    address is on a local interface, {"via", "iface", "net"} with the verified interface and its source subnet
-    within the supported overlay range. Unverified or ambiguous paths are left out (no broad rule)."""
-    if not shutil.which("ip"):
+    """VPN paths for firewall rules from the bound addresses ([{"ip", "via"}]): {"via", "iface", "net"} with
+    the verified interface and its source subnet within the supported overlay range. A path whose interface
+    can't be verified (no `ip`, ambiguity, no match) is returned with `iface` and `net` None so callers never
+    mistake it for allowed or open a broad rule."""
+    items, seen = [], set()
+    for item in bound:
+        via = item.get("via")
+        if via in VPN_NAMES and via not in seen:
+            items.append((via, str(item.get("ip") or "")))
+            seen.add(via)
+    if not items:
         return []
+    unresolved = [{"via": via, "iface": None, "net": None} for via, _ in items]
+    if not shutil.which("ip"):
+        return unresolved
     try:
         out = subprocess.run(["ip", "-j", "-4", "addr", "show", "up"], capture_output=True, text=True, timeout=5)
         links = json.loads(out.stdout or "[]")
     except (OSError, subprocess.TimeoutExpired, ValueError):
-        return []
-    index = {}
+        return unresolved
+    index: dict[str, list[tuple[str, int]]] = {}
     for link in links if isinstance(links, list) else []:
         name = str(link.get("ifname") or "")
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", name):
             continue
         for a in link.get("addr_info") or []:
             if a.get("family", "inet") == "inet":
-                index.setdefault(str(a.get("local", "")), (name, int(a.get("prefixlen") or 32)))
-    out_links, seen = [], set()
-    for item in bound:
-        via = item.get("via")
-        if via not in VPN_NAMES or via in seen:
+                index.setdefault(str(a.get("local", "")), []).append((name, int(a.get("prefixlen") or 32)))
+    out_links = []
+    for via, ip in items:
+        matches = index.get(ip) if is_overlay(ip) else None
+        if not matches or len(matches) != 1:       # missing or ambiguous: never guess the interface
+            out_links.append({"via": via, "iface": None, "net": None})
             continue
-        ip = str(item.get("ip") or "")
-        if not is_overlay(ip) or ip not in index:
-            continue
-        name, plen = index[ip]
+        name, plen = matches[0]
         net = OVERLAY if via == "tailscale" or not 0 < plen < 32 else ipaddress.ip_network(f"{ip}/{plen}", strict=False)
         if not (net.version == 4 and net.subnet_of(OVERLAY)):
             net = OVERLAY
         out_links.append({"via": via, "iface": name, "net": net})
-        seen.add(via)
     return out_links
 
 
@@ -631,8 +653,24 @@ def addresses(lan: bool = True) -> tuple[list[tuple[str, str]], dict]:
     address."""
     why = {}
     out: list[tuple[str, str]] = []
-    for via, probe in (("tailscale", tailscale_ip), ("netbird", netbird_ip)):
-        ip, why_via = probe()
+    probes = (("tailscale", tailscale_ip), ("netbird", netbird_ip))
+    with ThreadPoolExecutor(max_workers=len(probes) + 1) as pool:
+        futures = [(via, pool.submit(probe)) for via, probe in probes]
+        lan_fut = pool.submit(lan_addresses) if lan else None
+        results = []
+        for via, fut in futures:
+            try:
+                ip, why_via = fut.result()
+            except Exception as e:  # noqa: BLE001 - one broken probe doesn't hide the other path
+                ip, why_via = None, f"{via} probe failed ({type(e).__name__})"
+            results.append((via, ip, why_via))
+        lan_res = None
+        if lan_fut:
+            try:
+                lan_res = lan_fut.result()
+            except Exception as e:  # noqa: BLE001
+                lan_res = ([], f"couldn't list the network interfaces ({type(e).__name__})")
+    for via, ip, why_via in results:
         if ip and is_overlay(ip):
             same = next((other for existing, other in out if existing == ip), None)
             if same:
@@ -642,8 +680,8 @@ def addresses(lan: bool = True) -> tuple[list[tuple[str, str]], dict]:
             remember_vpn(via, ip)
         else:
             why[via] = why_via
-    if lan:
-        ips, why_lan = lan_addresses()
+    if lan_res:
+        ips, why_lan = lan_res
         out += [(ip, "lan") for ip in ips]
         if not ips:
             why["lan"] = why_lan or "no Wi-Fi or Ethernet with a private address"
@@ -765,21 +803,31 @@ def vpn_warn(st: dict) -> str:
     The code carries each VPN's remembered address if there is one ([reach]); if not, the phone learns it the
     first time it connects on this Wi-Fi after the VPN is up. Never "pair again"."""
     missing = st.get("missing") or {}
+    active = [a.get("via") for a in st.get("addrs") or [] if a.get("ok") and a.get("via") in VPN_NAMES]
     notes = []
     for via, name in VPN_NAMES.items():
         why = missing.get(via, "")
         if not why or "isn't installed" in why:
             continue
-        if via == "tailscale":
-            up = tailscale_up()
-        else:
-            up = netbird_up()
+        if "same address" in why or "outside" in why or "interface" in why:
+            notes.append(f"{name}: {why}.")
+            continue
+        up = tailscale_up() if via == "tailscale" else netbird_up()
         if known_vpn(via):
             notes.append(f"{name} is off on this PC. The code still carries its {name} address, so the phone"
                          f" reaches the PC from elsewhere once {name} is on again ({up}).")
         else:
-            notes.append(f"{name} is off on this PC, so for now the phone works only on this Wi-Fi. To use it from"
-                         f" elsewhere, {up}: the phone picks up the address the next time it connects here.")
+            others = [VPN_NAMES[o] for o in active if o != via]
+            lan_off = str(missing.get("lan", "")).startswith("off (phone.lan = false)")
+            if others:
+                notes.append(f"{name} is off on this PC; the phone reaches it over {' and '.join(others)} for now."
+                             f" Turn {name} on ({up}) to use it too.")
+            elif lan_off:
+                notes.append(f"{name} is off on this PC, so the phone can't reach it from elsewhere until"
+                             f" {name} is on ({up}).")
+            else:
+                notes.append(f"{name} is off on this PC, so for now the phone works only on this Wi-Fi. To use it"
+                             f" from elsewhere, {up}: the phone picks up the address the next time it connects here.")
     return " ".join(notes)
 
 
@@ -815,9 +863,15 @@ def firewall(port: int, bound: list[dict]) -> dict:
         return {"unknown": f"ufw is on, but its rules couldn't be read ({e.strerror or e})."}
     if not gaps or not gaps["blocked"]:
         return {}
+    unknown = gaps.get("unknown") or []
+    known = [p for p in gaps["blocked"] if p not in unknown]
     texts = {"Wi-Fi/LAN": "on this Wi-Fi", "Tailscale": "over Tailscale", "NetBird": "over NetBird"}
-    where = " or ".join(texts.get(p, f"over {p}") for p in gaps["blocked"])
-    why = f"The firewall (ufw) keeps phones out {where}."
+    parts = [f"The firewall (ufw) keeps phones out {' or '.join(texts.get(p, f'over {p}') for p in known)}."] \
+        if known else []
+    if unknown:
+        parts.append(f"Couldn't check the firewall (ufw) for {' and '.join(unknown)}: its local interface"
+                     " couldn't be verified.")
+    why = " ".join(parts)
     if gaps["denied"]:
         why += " A ufw deny rule blocks Auren's port: sudo ufw status numbered shows it, to delete."
     return {"why": why, "cmds": gaps["cmds"]}

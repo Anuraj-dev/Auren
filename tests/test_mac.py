@@ -536,6 +536,9 @@ def test_the_phone_window_says_where_auren_listens():
         "Tailscale is off on this Mac")
     assert pw.tailscale_warn({"missing": {"netbird": "NetBird is off: netbird up"}}).startswith(
         "NetBird is off on this Mac")
+    assert pw.vpn_warn({"missing": {"netbird": "NetBird is off: netbird up"},
+                        "addrs": [{"ip": "100.64.1.2", "via": "tailscale", "ok": True}]}) == (
+        "NetBird is off on this Mac; phones reach it over Tailscale for now. Turn it on (netbird up) to use it too.")
     assert pw.via_name("netbird") == "NetBird"
     assert pw.tailscale_warn({"missing": {"tailscale": "Tailscale isn't installed"}}) == ""
     assert pw.tailscale_warn({}) == ""

@@ -283,12 +283,25 @@ Panel {
   // address for that VPN (auren phone pair says the same).
   readonly property string vpnWarn: {
     var missing = root.phoneSt.missing || {}
+    var addrs = root.phoneSt.addrs || []
     var names = { "tailscale": "Tailscale", "netbird": "NetBird" }
     var ups = { "tailscale": "tailscale up", "netbird": "netbird up" }
+    var active = addrs.filter(function(a) { return a.ok && names[a.via] }).map(function(a) { return a.via })
     var out = []
     for (var k in names) {
       var why = missing[k] || ""
-      if (why && why.indexOf("isn't installed") < 0)
+      if (!why || why.indexOf("isn't installed") >= 0) continue
+      if (why.indexOf("same address") >= 0 || why.indexOf("outside") >= 0 || why.indexOf("interface") >= 0) {
+        out.push(names[k] + ": " + why + ".")
+        continue
+      }
+      var others = active.filter(function(x) { return x !== k }).map(function(x) { return names[x] })
+      if (others.length)
+        out.push(names[k] + " is off on this PC; phones reach it over " + others.join(" and ") + " for now. Turn it on ("
+                 + ups[k] + ") to use it too.")
+      else if ((missing.lan || "").indexOf("off (phone.lan = false)") === 0)
+        out.push(names[k] + " is off on this PC, so phones can't reach it from elsewhere until it is on (" + ups[k] + ").")
+      else
         out.push(names[k] + " is off on this PC: phones reach it only on this Wi-Fi for now. Turn it on (" + ups[k]
                  + ") to use the phone from anywhere; phones find the PC there by themselves.")
     }

@@ -334,7 +334,7 @@ def phone_checks() -> list[Check]:
     out = []
     addrs, missing = phone.addresses(lan)
     by_via = {via: ip for ip, via in addrs}
-    states = {via: (by_via.get(via), missing.get(via, "")) for via in phone.VNPS}
+    states = {via: (by_via.get(via), missing.get(via, "")) for via in phone.VPNS}
     shown = [via for via, (ip, why) in states.items() if ip or (why and "isn't installed" not in why)]
     if not shown:                       # neither installed: one optional hint, as before
         states["tailscale"] = (None, states["tailscale"][1] or "Tailscale isn't installed")
@@ -417,14 +417,21 @@ def firewall_check(port: int, lan_nets: list[str], vpns: list[dict]) -> Check | 
         return None
     if not gaps["blocked"]:
         return Check("Phone", "firewall", OK, f"ufw allows port {port}")
+    unknown = gaps.get("unknown") or []
+    known = [p for p in gaps["blocked"] if p not in unknown]
+    if unknown and not known:
+        return Check("Phone", "firewall", WARN, f"couldn't check the firewall for {' and '.join(unknown)}: its"
+                     " local interface couldn't be verified", "check that `ip -4 addr` works and the VPN is up")
     fix = []
     if gaps["cmds"]:
         fix.append("auren phone allow, or: " + "; ".join("sudo " + shlex.join(c) for c in gaps["cmds"]))
     if gaps["denied"]:
         fix.append(f"a ufw deny rule comes first over {' and '.join(gaps['denied'])}: find it with"
                    " sudo ufw status numbered, and delete it")
-    return Check("Phone", "firewall", WARN, f"ufw blocks port {port} over {' and '.join(gaps['blocked'])}: the"
-                 " phone can't reach this PC that way", "; ".join(fix))
+    detail = f"ufw blocks port {port} over {' and '.join(gaps['blocked'])}: the phone can't reach this PC that way"
+    if unknown:
+        detail += f" (couldn't check {' and '.join(unknown)})"
+    return Check("Phone", "firewall", WARN, detail, "; ".join(fix))
 
 
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
@@ -472,14 +479,20 @@ def ufw_gaps(port: int, lan_nets: list[str], vpns: list[dict]) -> dict | None:
     from . import phone
     nets = {ipaddress.ip_network(n, strict=False): None for n in lan_nets}     # None: no rule decided it yet
     paths = []                                  # [via, interface, source network, decision | None]
+    unknown = []                                # VPN paths whose interface couldn't be verified
     for v in vpns if isinstance(vpns, list) else []:
         via, iface, net = v.get("via"), v.get("iface"), v.get("net")
+        if via not in phone.VPN_NAMES:
+            continue
         if isinstance(net, str):
             try:
                 net = ipaddress.ip_network(net, strict=False)
             except ValueError:
-                continue
-        if via not in phone.VPN_NAMES or not iface or not isinstance(net, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
+                net = None
+        if not iface or not isinstance(net, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
+            label = phone.VPN_NAMES[via]
+            if label not in unknown:
+                unknown.append(label)
             continue
         decided = True if via == "tailscale" and _tailscale_lets_in() else None
         paths.append([via, iface, net, decided])
@@ -516,8 +529,12 @@ def ufw_gaps(port: int, lan_nets: list[str], vpns: list[dict]) -> dict | None:
             cmds.append(["ufw", "allow", "in", "on", iface, "from", str(net), "to", "any", "port", str(port),
                          "proto", "tcp", "comment", "auren phone"])
     lifted = (("Wi-Fi/LAN", list(nets.values())), *((phone.VPN_NAMES[p[0]], [p[3]]) for p in paths))
-    return {"blocked": [label for label, oks in lifted if any(ok is not True for ok in oks)],
-            "denied": [label for label, oks in lifted if False in oks], "cmds": cmds}
+    blocked = [label for label, oks in lifted if any(ok is not True for ok in oks)]
+    out = {"blocked": blocked + [u for u in unknown if u not in blocked],
+           "denied": [label for label, oks in lifted if False in oks], "cmds": cmds}
+    if unknown:
+        out["unknown"] = unknown
+    return out
 
 
 def _tailscale_lets_in() -> bool:

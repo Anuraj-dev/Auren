@@ -2394,7 +2394,65 @@ def test_vpn_links_use_the_verified_interface_and_subnet(monkeypatch):
     links2 = [{"ifname": "wt0", "addr_info": [{"family": "inet", "local": "100.83.4.5", "prefixlen": 32}]}]
     monkeypatch.setattr(phone.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(links2), ""))
     assert REAL_VPN_LINKS([{"ip": "100.83.4.5", "via": "netbird"}])[0]["net"] == phone.OVERLAY
-    assert REAL_VPN_LINKS([{"ip": "100.99.9.9", "via": "netbird"}]) == []       # not on a local interface
+    assert REAL_VPN_LINKS([{"ip": "100.99.9.9", "via": "netbird"}]) == [
+        {"via": "netbird", "iface": None, "net": None}]                           # not on a local interface: unresolved
+    for order in ([0, 1], [1, 0]):                     # the same address on two interfaces: ambiguous, never guessed
+        dup = [{"ifname": n, "addr_info": [{"family": "inet", "local": "100.83.4.5", "prefixlen": 16}]}
+               for n in ("wt0", "wt1")]
+        dup = [dup[i] for i in order]
+        monkeypatch.setattr(phone.subprocess, "run",
+                            lambda *a, dup=dup, **k: subprocess.CompletedProcess(a, 0, json.dumps(dup), ""))
+        assert REAL_VPN_LINKS([{"ip": "100.83.4.5", "via": "netbird"}]) == [
+            {"via": "netbird", "iface": None, "net": None}]
+    monkeypatch.setattr(phone.shutil, "which", lambda name: None)
+    assert REAL_VPN_LINKS([{"ip": "100.92.1.2", "via": "tailscale"}]) == [
+        {"via": "tailscale", "iface": None, "net": None}]                         # no ip: unresolved, not open
+
+
+def test_unresolved_vpn_paths_are_never_reported_as_firewall_success(monkeypatch, tmp_path):
+    from auren import doctor
+    unresolved = [{"ip": "100.101.226.147", "via": "netbird"}]
+    _ufw(monkeypatch, tmp_path, OMARCHY_DEFAULT)
+    monkeypatch.setattr(phone, "vpn_links", lambda bound: [
+        {"via": b["via"], "iface": None, "net": None} for b in bound if b.get("via") in phone.VPN_NAMES])
+    gaps = doctor.ufw_gaps(8735, [], [{"via": "netbird", "iface": None, "net": None}])
+    assert gaps["blocked"] == ["NetBird"] and gaps["unknown"] == ["NetBird"] and gaps["cmds"] == []
+    check = doctor.firewall_check(8735, [], [{"via": "netbird", "iface": None, "net": None}])
+    assert check.status == doctor.WARN and "couldn't check the firewall" in check.detail and "NetBird" in check.detail
+    fw = phone.firewall(8735, unresolved)
+    assert fw["cmds"] == [] and "Couldn't check the firewall" in fw["why"] and "NetBird" in fw["why"]
+
+
+def test_vpn_probes_run_concurrently(monkeypatch):
+    import threading
+    barrier = threading.Barrier(2, timeout=2)
+
+    def probe(ip):
+        def call():
+            barrier.wait()                              # sequential probes would time out here
+            return ip, ""
+        return call
+    monkeypatch.setattr(phone, "tailscale_ip", probe("100.92.1.2"))
+    monkeypatch.setattr(phone, "netbird_ip", probe("100.83.4.5"))
+    monkeypatch.setattr(phone, "lan_addresses", lambda: (["192.168.0.100"], ""))
+    assert phone.addresses() == ([("100.92.1.2", "tailscale"), ("100.83.4.5", "netbird"),
+                                  ("192.168.0.100", "lan")], {})
+    phone.TAILSCALE_SEEN.unlink(missing_ok=True)
+    phone.NETBIRD_SEEN.unlink(missing_ok=True)
+    assert phone._probe_vpns() == [("tailscale", "100.92.1.2", ""), ("netbird", "100.83.4.5", "")]
+
+
+def test_vpn_warning_uses_the_other_active_path_or_lan_disabled(monkeypatch):
+    ts_up = [{"ip": "100.92.1.2", "via": "tailscale", "ok": True}]
+    st = {"missing": {"netbird": "NetBird is off: netbird up"}, "addrs": ts_up}
+    assert phone.vpn_warn(st) == ("NetBird is off on this PC; the phone reaches it over Tailscale for now."
+                                  " Turn NetBird on (netbird up) to use it too.")
+    st = {"missing": {"netbird": "NetBird is off: netbird up"}, "addrs": []}
+    assert "only on this Wi-Fi" in phone.vpn_warn(st)
+    st = {"missing": {"netbird": "NetBird is off: netbird up", "lan": "off (phone.lan = false)"}, "addrs": []}
+    assert "only on this Wi-Fi" not in phone.vpn_warn(st) and "can't reach it from elsewhere until" in phone.vpn_warn(st)
+    st = {"missing": {"netbird": "the same address as Tailscale"}, "addrs": ts_up}
+    assert phone.vpn_warn(st) == "NetBird: the same address as Tailscale."
 
 
 def test_netbird_firewall_rule_and_tailscale_exemption_stays_tailscale_only(monkeypatch, tmp_path):
