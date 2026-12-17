@@ -6,6 +6,9 @@
 
 - **Calmer when something goes wrong.** Auren and Veyra no longer shake, flail or show X eyes on a red face:
   they look sorry, in amber, and hold still. The phone app matches.
+- **Setup ends with what needs fixing.** `auren setup` used to finish with the whole `auren doctor` list. Now a
+  healthy install ends with "Auren is ready", and a problem shows alone with its fix. `auren doctor` still lists
+  every check. The optional layer-rule hint is gone from the end of setup; it stays in the mascot docs.
 
 ### Fixed
 

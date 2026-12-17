@@ -777,7 +777,6 @@ def _carry_on(what: str, step, ui: Ui) -> None:
 
 def run(a: argparse.Namespace) -> int:
     ui = Ui(interactive=sys.stdin.isatty() and sys.stdout.isatty() and not a.yes)
-    first = not done()
     if not updating():
         ui.title("Auren setup")
     try:
@@ -815,12 +814,9 @@ def run(a: argparse.Namespace) -> int:
         _restart_shell()
     if updating():
         return 0
-    if first:
-        ui.note('\nOptional: add to ~/.config/hypr/hyprland.lua to skip mascot layer animations:\n'
-                'hl.layer_rule({ match = { namespace = "^auren-mascot" }, no_anim = true, animation = "none" })\n')
     from .doctor import main as doctor_main
     print()
-    healthy = doctor_main() == 0
+    healthy = doctor_main(problems_only=True) == 0
     names = {"super": "Super+A", "alt": "Super+Alt+A"}
     key = names.get(plan.keys, "your talk key")
     if healthy:

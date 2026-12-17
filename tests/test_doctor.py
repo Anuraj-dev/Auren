@@ -1,6 +1,6 @@
 """auren doctor's talk-key check, from `hyprctl binds -j` output."""
 
-from auren.doctor import OK, WARN, talk_keys
+from auren.doctor import FAIL, OK, WARN, Check, talk_keys
 
 
 def bind(mods: int, key: str, description: str, release: bool = False) -> dict:
@@ -94,3 +94,43 @@ def test_on_abu_what_s_wrong_is_about_abu_not_open_browser_use(monkeypatch):
                                         (True, True, "no browser is connected to abu")]:
         line = abu_line(monkeypatch, in_shell, in_services, [])
         assert line.status == WARN and says in line.detail and "auren browser setup" not in line.fix
+
+
+def report(monkeypatch, capsys, results, **kw):
+    from auren import doctor
+    monkeypatch.setattr(doctor, "checks", lambda: results)
+    code = doctor.main(**kw)
+    return code, capsys.readouterr().out
+
+
+MIXED = [Check("Desktop", "Hyprland", OK, "0.57"), Check("Desktop", "wtype", WARN, "missing", "pacman -S wtype"),
+         Check("Audio", "microphone", OK, "built-in"), Check("Audio", "voice model", FAIL, "missing", "auren voice-model"),
+         Check("Phone", "Tailscale", WARN, "off", "tailscale up"), Check("Phone", "phone server", FAIL, "no network")]
+
+
+def test_after_setup_only_problems_show(monkeypatch, capsys):
+    code, out = report(monkeypatch, capsys, MIXED, problems_only=True)
+    assert code == 1
+    assert "wtype" in out and "pacman -S wtype" in out and "voice model" in out and "phone server" in out
+    assert "Hyprland" not in out and "microphone" not in out            # what works isn't listed
+    assert "Tailscale" not in out                                       # the optional phone's warning isn't either
+    assert "1 problem(s)" not in out and "2 problem(s)" in out
+
+
+def test_after_setup_a_clean_report_says_nothing(monkeypatch, capsys):
+    clean = [Check("Desktop", "Hyprland", OK, "0.57"), Check("Phone", "Tailscale", WARN, "off", "tailscale up")]
+    assert report(monkeypatch, capsys, clean, problems_only=True) == (0, "")
+
+
+def test_after_setup_a_warning_is_listed_and_setup_says_ready(monkeypatch, capsys):
+    warned = [Check("Desktop", "Hyprland", OK, "0.57"), Check("Desktop", "wtype", WARN, "missing", "pacman -S wtype")]
+    code, out = report(monkeypatch, capsys, warned, problems_only=True)
+    assert code == 0 and "wtype" in out and "Hyprland" not in out
+    assert "Auren can run here" not in out
+
+
+def test_auren_doctor_still_lists_everything(monkeypatch, capsys):
+    code, out = report(monkeypatch, capsys, MIXED)
+    assert code == 1 and all(c.name in out for c in MIXED)
+    clean = [Check("Desktop", "Hyprland", OK, "0.57")]
+    assert report(monkeypatch, capsys, clean)[1].endswith("Auren can run here.\n")

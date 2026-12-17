@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from auren import cli, config, setup
+from auren.doctor import OK, WARN, Check
+from auren.doctor import main as REAL_DOCTOR_MAIN  # the home fixture replaces it
 
 
 @pytest.fixture
@@ -48,7 +50,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(setup, "browser_ready", lambda: False)
     monkeypatch.setattr(setup, "browser_choice", lambda: (None, False))
     import auren.doctor
-    monkeypatch.setattr(auren.doctor, "main", lambda: 0)
+    monkeypatch.setattr(auren.doctor, "main", lambda problems_only=False: 0)
 
     class Home:
         pass
@@ -405,3 +407,34 @@ def test_paths_with_spaces_are_quoted(home, monkeypatch):
     drop = (home.cfg / "systemd/user/auren-mascot.service.d/auren-xdg.conf").read_text()
     assert 'Environment="XDG_DATA_HOME=/home/me/My Data"' in drop
     assert '-p "/home/me/My Data/auren/mascot"' in drop
+
+
+def test_setup_ends_with_the_problems_only_and_no_hand_edit_hint(home, monkeypatch, capsys):
+    import auren.doctor
+    asked = []
+    monkeypatch.setattr(auren.doctor, "main", lambda problems_only=False: asked.append(problems_only) or 0)
+    assert _setup("--yes") == 0
+    out = capsys.readouterr().out
+    assert asked == [True]
+    assert "Auren is ready" in out and "layer_rule" not in out and "Optional: add to" not in out
+
+
+def test_setup_tells_you_to_fix_what_doctor_found(home, monkeypatch, capsys):
+    import auren.doctor
+    monkeypatch.setattr(auren.doctor, "main", lambda problems_only=False: 1)
+    assert _setup("--yes") == 0
+    out = capsys.readouterr().out
+    assert "Auren needs the fixes above first" in out and "Auren is ready" not in out
+
+
+def test_the_real_report_in_setup_lists_a_warning_once_and_says_ready_once(home, monkeypatch, capsys):
+    import auren.doctor
+    monkeypatch.setattr(auren.doctor, "main", REAL_DOCTOR_MAIN)
+    monkeypatch.setattr(auren.doctor, "checks", lambda: [
+        Check("Desktop", "Hyprland", OK, "0.57"), Check("Desktop", "wtype", WARN, "missing", "pacman -S wtype"),
+        Check("Phone", "Tailscale", WARN, "off", "tailscale up")])
+    assert _setup("--yes") == 0
+    out = capsys.readouterr().out
+    assert "wtype: missing" in out and "pacman -S wtype" in out
+    assert "Hyprland" not in out and "Tailscale" not in out
+    assert out.count("Auren is ready") == 1 and "Auren can run here" not in out

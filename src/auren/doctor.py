@@ -497,10 +497,17 @@ def _tailscale_lets_in() -> bool:
 SYMBOL = {OK: "\033[32m✓\033[0m", WARN: "\033[33m!\033[0m", FAIL: "\033[31m✗\033[0m"}
 
 
-def main() -> int:
+def problems(results: list[Check]) -> list[Check]:
+    """What's worth showing right after setup: failures, and warnings except the optional phone's (a machine
+    without Tailscale always has one, and `auren doctor` still lists it)."""
+    return [c for c in results if c.status == FAIL or c.status == WARN and c.group != "Phone"]
+
+
+def main(problems_only: bool = False) -> int:
     results = checks()
+    shown = problems(results) if problems_only else results
     group = None
-    for c in results:
+    for c in shown:
         if c.group != group:
             group = c.group
             print(f"\033[1m{group}\033[0m")
@@ -508,5 +515,8 @@ def main() -> int:
         if c.fix and c.status != OK:
             print(f"      fix: {c.fix}")
     failed = sum(c.status == FAIL for c in results)
-    print(f"\n{failed} problem(s)" if failed else "\nAuren can run here.")
+    if failed:
+        print(f"\n{failed} problem(s)")
+    elif not problems_only:                  # after setup, "ready" is setup's to say
+        print("\nAuren can run here.")
     return 1 if failed else 0
