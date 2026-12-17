@@ -2396,14 +2396,15 @@ def test_vpn_links_use_the_verified_interface_and_subnet(monkeypatch):
     assert REAL_VPN_LINKS([{"ip": "100.83.4.5", "via": "netbird"}])[0]["net"] == phone.OVERLAY
     assert REAL_VPN_LINKS([{"ip": "100.99.9.9", "via": "netbird"}]) == [
         {"via": "netbird", "iface": None, "net": None}]                           # not on a local interface: unresolved
-    for order in ([0, 1], [1, 0]):                     # the same address on two interfaces: ambiguous, never guessed
-        dup = [{"ifname": n, "addr_info": [{"family": "inet", "local": "100.83.4.5", "prefixlen": 16}]}
-               for n in ("wt0", "wt1")]
-        dup = [dup[i] for i in order]
-        monkeypatch.setattr(phone.subprocess, "run",
-                            lambda *a, dup=dup, **k: subprocess.CompletedProcess(a, 0, json.dumps(dup), ""))
-        assert REAL_VPN_LINKS([{"ip": "100.83.4.5", "via": "netbird"}]) == [
-            {"via": "netbird", "iface": None, "net": None}]
+    for names in (("wt0", "wt1"), ("wt0", "vpn+1")):  # a second interface with a name we wouldn't accept still counts
+        for order in ([0, 1], [1, 0]):
+            dup = [{"ifname": n, "addr_info": [{"family": "inet", "local": "100.83.4.5", "prefixlen": 16}]}
+                   for n in names]
+            dup = [dup[i] for i in order]
+            monkeypatch.setattr(phone.subprocess, "run",
+                                lambda *a, dup=dup, **k: subprocess.CompletedProcess(a, 0, json.dumps(dup), ""))
+            assert REAL_VPN_LINKS([{"ip": "100.83.4.5", "via": "netbird"}]) == [
+                {"via": "netbird", "iface": None, "net": None}]
     monkeypatch.setattr(phone.shutil, "which", lambda name: None)
     assert REAL_VPN_LINKS([{"ip": "100.92.1.2", "via": "tailscale"}]) == [
         {"via": "tailscale", "iface": None, "net": None}]                         # no ip: unresolved, not open
@@ -2421,6 +2422,33 @@ def test_unresolved_vpn_paths_are_never_reported_as_firewall_success(monkeypatch
     assert check.status == doctor.WARN and "couldn't check the firewall" in check.detail and "NetBird" in check.detail
     fw = phone.firewall(8735, unresolved)
     assert fw["cmds"] == [] and "Couldn't check the firewall" in fw["why"] and "NetBird" in fw["why"]
+
+
+def test_mixed_blocked_and_unresolved_paths_reported_honestly(monkeypatch, tmp_path, capsys):
+    from auren import doctor
+    _ufw(monkeypatch, tmp_path, OMARCHY_DEFAULT)
+    vpns = [{"via": "netbird", "iface": None, "net": None}]
+    gap = doctor.ufw_gaps(8735, ["192.168.1.0/24"], vpns)
+    assert gap["blocked"] == ["Wi-Fi/LAN", "NetBird"] and gap["unknown"] == ["NetBird"]
+    check = doctor.firewall_check(8735, ["192.168.1.0/24"], vpns)
+    assert check.status == doctor.WARN
+    assert "ufw blocks port 8735 over Wi-Fi/LAN" in check.detail and "over Wi-Fi/LAN and NetBird" not in check.detail
+    assert "couldn't check NetBird" in check.detail
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("192.168.1.20", "lan"),
+                                                              ("100.101.226.147", "netbird")], {}))
+    monkeypatch.setattr(phone, "vpn_links", lambda bound: [
+        {"via": b["via"], "iface": None, "net": None} for b in bound if b.get("via") in phone.VPN_NAMES])
+
+    def ufw_adds_lan(cmds):
+        assert cmds == [["ufw", "allow", "from", "192.168.1.0/24", "to", "any", "port", "8735", "proto", "tcp",
+                         "comment", "auren phone"]]
+        (tmp_path / "user.rules").write_text(OMARCHY_DEFAULT +
+                                             "-A ufw-user-input -s 192.168.1.0/24 -j ACCEPT\n")
+        return ""
+    monkeypatch.setattr(phone, "allow", ufw_adds_lan)
+    assert phone.main(["allow", "--json"]) == 1
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert "Couldn't check the firewall" in err and "NetBird" in err and "still keeps" not in err
 
 
 def test_vpn_probes_run_concurrently(monkeypatch):

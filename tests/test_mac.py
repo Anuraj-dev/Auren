@@ -544,6 +544,19 @@ def test_the_phone_window_says_where_auren_listens():
     assert pw.tailscale_warn({}) == ""
 
 
+def test_mac_lan_lookups_run_concurrently(monkeypatch):
+    import threading
+
+    from auren.mac import phone as mac_phone
+    barrier = threading.Barrier(2, timeout=2)
+
+    def run(cmd):
+        barrier.wait()                                      # sequential commands would time out here
+        return ""
+    monkeypatch.setattr(mac_phone, "_run", run)
+    assert mac_phone.lan_addresses() == ([], "")
+
+
 def test_the_phone_window_lists_phones_and_how_they_are_connected():
     import time
 

@@ -428,7 +428,7 @@ def firewall_check(port: int, lan_nets: list[str], vpns: list[dict]) -> Check | 
     if gaps["denied"]:
         fix.append(f"a ufw deny rule comes first over {' and '.join(gaps['denied'])}: find it with"
                    " sudo ufw status numbered, and delete it")
-    detail = f"ufw blocks port {port} over {' and '.join(gaps['blocked'])}: the phone can't reach this PC that way"
+    detail = f"ufw blocks port {port} over {' and '.join(known)}: the phone can't reach this PC that way"
     if unknown:
         detail += f" (couldn't check {' and '.join(unknown)})"
     return Check("Phone", "firewall", WARN, detail, "; ".join(fix))

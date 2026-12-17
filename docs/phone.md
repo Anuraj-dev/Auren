@@ -11,7 +11,7 @@ window instead of the bar panel, and the firewall is macOS's own: see [On macOS]
 
 1. Put the phone on the PC's Wi-Fi, or install Tailscale or NetBird on both (signed in to the same network)
    to reach the PC from anywhere. The PC's server listens on its active Tailscale and NetBird addresses
-   (in 100.64.0.0/10, each on its verified interface) and on its private LAN addresses (10/8, 172.16/12,
+   (in 100.64.0.0/10, as reported by each provider's CLI) and on its private LAN addresses (10/8, 172.16/12,
    192.168/16, on interfaces with a network card behind them, or a bridge over one), never on `0.0.0.0`, a
    public address, or Docker/VM/VPN interfaces. Either path is enough; with Wi-Fi and a VPN, the app uses
    Wi-Fi at home and the VPN away. It listens only while a phone is paired or a pairing is open: until you

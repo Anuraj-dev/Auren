@@ -628,15 +628,16 @@ def vpn_links(bound: list[dict]) -> list[dict]:
     index: dict[str, list[tuple[str, int]]] = {}
     for link in links if isinstance(links, list) else []:
         name = str(link.get("ifname") or "")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", name):
-            continue
         for a in link.get("addr_info") or []:
             if a.get("family", "inet") == "inet":
                 index.setdefault(str(a.get("local", "")), []).append((name, int(a.get("prefixlen") or 32)))
     out_links = []
     for via, ip in items:
         matches = index.get(ip) if is_overlay(ip) else None
-        if not matches or len(matches) != 1:       # missing or ambiguous: never guess the interface
+        # Count every matching interface before validating names: an oddly-named second interface still makes
+        # the address ambiguous instead of being filtered out and letting the rule through.
+        if (not matches or len(matches) != 1
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", matches[0][0])):
             out_links.append({"via": via, "iface": None, "net": None})
             continue
         name, plen = matches[0]
@@ -933,7 +934,10 @@ def _allow(as_json: bool) -> int:
     if why := allow(fw["cmds"]):
         return done(why, False)
     if after := firewall(port, bound):
-        return done(after.get("unknown") or "ufw ran, but still keeps phones out: auren doctor says why.", False)
+        why = after.get("unknown") or after.get("why", "")
+        if not why.startswith("Couldn't check"):
+            why = "ufw ran, but still keeps phones out: auren doctor says why."
+        return done(why, False)
     return done(f"Done: ufw lets phones in on port {port}.", True)
 
 
