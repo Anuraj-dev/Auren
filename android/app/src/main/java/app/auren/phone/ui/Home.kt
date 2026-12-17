@@ -179,7 +179,13 @@ private fun LinkCard(link: Link, onPairAgain: () -> Unit) {
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (link.kind) {
                 LinkKind.UNREACHABLE -> GoldButton("VPN settings") {
-                    ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                    runCatching {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                    }.onFailure {
+                        runCatching {
+                            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS))
+                        }
+                    }
                 }
                 LinkKind.REVOKED -> GoldButton("Pair again", onClick = onPairAgain)
                 else -> Unit
