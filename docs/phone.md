@@ -260,8 +260,9 @@ listen this phone started (frames from any other phone are dropped). On connect 
 the old LAN address no longer answers; with Wi-Fi alone, pair again). While a VPN is off, `addrs` (and the
 pairing code) still list its remembered address from when it was last up, marked `later`, so a phone that
 connected only on the Wi-Fi still finds the PC from away once that VPN is on. Clients should tolerate
-unknown `via` values and accept any address in 100.64.0.0/10; older Android apps label NetBird as
-Tailscale. When both VPNs are up, both distinct addresses are advertised and bound (Tailscale first); an
+unknown `via` values and accept any address in 100.64.0.0/10; apps that predate NetBird support label it
+Tailscale. This app labels each `via` (`Tailscale`, `NetBird`, `lan`) and shows `VPN` for an overlay
+address without provider metadata (an older PC). When both VPNs are up, both distinct addresses are advertised and bound (Tailscale first); an
 identical address from both is deduplicated and reported by `auren doctor`. Auren does not change system
 routes or VPN configuration; overlapping VPN routes can still keep a path from working.
 

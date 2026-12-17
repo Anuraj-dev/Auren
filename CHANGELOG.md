@@ -19,7 +19,8 @@
   phone server to each active VPN address as reported by that provider's client, remembers each provider's
   address while it is off, and generates interface-scoped ufw rules (`auren phone allow`, using each VPN's
   verified local interface) for NetBird alongside Tailscale.
-  Existing phone pairings and API v1 clients keep working; Android labels for NetBird follow in the app.
+  Existing phone pairings and API v1 clients keep working; the Android app labels `via` as Tailscale, NetBird
+  or VPN, and older app releases show NetBird as Tailscale until updated.
 
 ### Changed
 
