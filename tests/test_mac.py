@@ -523,15 +523,20 @@ def test_the_menu_bar_opens_the_phone_page_of_the_auren_window():
 def test_the_phone_window_says_where_auren_listens():
     from auren.mac import phone_window as pw
     on = {"on": True, "addrs": [{"ip": "100.64.1.2", "via": "tailscale", "ok": True},
+                                {"ip": "100.101.2.3", "via": "netbird", "ok": True},
                                 {"ip": "192.168.1.23", "via": "lan", "ok": True},
                                 {"ip": "10.0.0.2", "via": "lan", "ok": False}]}
-    assert pw.status_text(on, alive=True) == "Listening on Tailscale (100.64.1.2) and Wi-Fi (192.168.1.23)."
+    assert pw.status_text(on, alive=True) == ("Listening on Tailscale (100.64.1.2) and NetBird (100.101.2.3)"
+                                              " and Wi-Fi (192.168.1.23).")
     assert pw.status_text(on, alive=False) == "Auren is off, so the phone can't reach it."
     assert pw.status_text({}, True).startswith("Not listening: no phone is paired")
     assert pw.status_text({"on": False, "idle": True}, True).startswith("Not listening: no phone is paired")
     assert pw.status_text({"on": False, "why": "nowhere to listen"}, True) == "Not listening: nowhere to listen."
     assert pw.tailscale_warn({"missing": {"tailscale": "Tailscale is off: turn it on"}}).startswith(
         "Tailscale is off on this Mac")
+    assert pw.tailscale_warn({"missing": {"netbird": "NetBird is off: netbird up"}}).startswith(
+        "NetBird is off on this Mac")
+    assert pw.via_name("netbird") == "NetBird"
     assert pw.tailscale_warn({"missing": {"tailscale": "Tailscale isn't installed"}}) == ""
     assert pw.tailscale_warn({}) == ""
 

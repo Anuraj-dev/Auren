@@ -1,5 +1,5 @@
 """The Auren window's Phone page on macOS (in mascot/mac-window.qml): what the bar panel's Phone page is on
-Omarchy. Where Auren listens (and a note when Tailscale is off), Get the app (its download's QR code), Pair a
+Omarchy. Where Auren listens (and a note when a VPN is off), Get the app (its download's QR code), Pair a
 phone (a one-time QR code with its countdown; Cancel ends the code at once) and the paired phones, each with
 Unpair. The menu bar icon's Phone… opens the window on this page.
 
@@ -26,7 +26,7 @@ STOP_WAIT = 3000            # ms Cancel waits for the pairing to stop before it 
 
 
 def via_name(via: str) -> str:
-    return "Tailscale" if via == "tailscale" else "Wi-Fi"
+    return phone.VPN_NAMES.get(via, "Wi-Fi")
 
 
 def status_text(st: dict, alive: bool) -> str:
@@ -41,13 +41,22 @@ def status_text(st: dict, alive: bool) -> str:
     return f"Not listening: {st.get('why') or 'the phone server is off'}."
 
 
+def vpn_warn(st: dict) -> str:
+    """An installed VPN is off: phones reach the Mac only on this Wi-Fi for now."""
+    missing = st.get("missing") or {}
+    notes = []
+    for via, name in phone.VPN_NAMES.items():
+        why = missing.get(via, "")
+        if not why or "isn't installed" in why:
+            continue
+        turn_on = "its menu bar icon" if via == "tailscale" else "netbird up"
+        notes.append(f"{name} is off on this Mac: phones reach it only on this Wi-Fi for now. Turn it on ({turn_on})"
+                     " to use the phone from anywhere; phones find the Mac there by themselves.")
+    return " ".join(notes)
+
+
 def tailscale_warn(st: dict) -> str:
-    """Tailscale is installed but off: phones reach the Mac only on this Wi-Fi for now."""
-    why = (st.get("missing") or {}).get("tailscale", "")
-    if not why or "isn't installed" in why:
-        return ""
-    return ("Tailscale is off on this Mac: phones reach it only on this Wi-Fi for now. Turn it on (its menu bar"
-            " icon) to use the phone from anywhere; phones find the Mac there by themselves.")
+    return vpn_warn(st)
 
 
 def connected_via(st: dict, dev_id: str) -> str:
@@ -201,7 +210,7 @@ def bridge(alive):
 
         @Property(str, notify=changed)
         def warn(self):
-            return tailscale_warn(self._st)
+            return vpn_warn(self._st)
 
         @Property("QVariant", notify=changed)
         def phones(self):
