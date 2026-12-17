@@ -496,7 +496,9 @@ def ufw_gaps(port: int, lan_nets: list[str], vpns: list[dict]) -> dict | None:
             continue
         decided = True if via == "tailscale" and _tailscale_lets_in() else None
         paths.append([via, iface, net, decided])
-    vpn_ifaces = {p[1] for p in paths}
+    # A rule scoped to a VPN interface never decides a LAN path, even while that VPN is offline or not
+    # discovered: tailscale0 and NetBird's default wt0 stay excluded alongside any active VPN interfaces.
+    vpn_ifaces = {p[1] for p in paths} | {"tailscale0", "wt0"}
     for line in rules.splitlines():
         target = re.search(r"-j (ACCEPT|DROP|REJECT)\b", line)
         if not line.startswith("-A ufw-user-input") or not target:

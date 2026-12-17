@@ -2451,6 +2451,48 @@ def test_mixed_blocked_and_unresolved_paths_reported_honestly(monkeypatch, tmp_p
     assert "Couldn't check the firewall" in err and "NetBird" in err and "still keeps" not in err
 
 
+def test_allow_keeps_full_mixed_diagnostic_with_deny_and_unchecked_vpn(monkeypatch, tmp_path, capsys):
+    from auren import doctor
+    rules = _ufw(monkeypatch, tmp_path, "-A ufw-user-input -i tailscale0 -s 100.64.0.0/10 -p tcp --dport 8735 -j DROP\n",
+                 netfilter=1)
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("192.168.1.20", "lan"), ("100.92.1.2", "tailscale"),
+                                                              ("100.101.226.147", "netbird")], {}))
+
+    def links(bound):
+        out = []
+        for b in bound:
+            if b.get("via") == "tailscale":
+                out.append({"via": "tailscale", "iface": "tailscale0", "net": phone.OVERLAY})
+            elif b.get("via") == "netbird":
+                out.append({"via": "netbird", "iface": None, "net": None})
+        return out
+    monkeypatch.setattr(phone, "vpn_links", links)
+
+    def allow_writes_lan(cmds):
+        assert cmds == [["ufw", "allow", "from", "192.168.1.0/24", "to", "any", "port", "8735", "proto", "tcp",
+                         "comment", "auren phone"]]
+        with rules.open("a") as f:
+            f.write("-A ufw-user-input -s 192.168.1.0/24 -j ACCEPT\n")
+        return ""
+    monkeypatch.setattr(phone, "allow", allow_writes_lan)
+    assert phone.main(["allow", "--json"]) == 1
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert "over Tailscale" in err and "Couldn't check the firewall" in err and "NetBird" in err
+    assert "deny rule" in err and "still keeps" not in err
+    gaps = doctor.ufw_gaps(8735, ["192.168.1.0/24"], [{"via": "netbird", "iface": None, "net": None}])
+    assert gaps["blocked"] == ["NetBird"] and gaps["unknown"] == ["NetBird"]      # LAN rule now present
+
+
+def test_inactive_vpn_interface_deny_does_not_block_lan_remediation(monkeypatch, tmp_path):
+    from auren import doctor
+    lan_cmd = ["ufw", "allow", "from", "192.168.1.0/24", "to", "any", "port", "8735", "proto", "tcp",
+               "comment", "auren phone"]
+    for iface in ("tailscale0", "wt0"):
+        _ufw(monkeypatch, tmp_path, f"-A ufw-user-input -i {iface} -p tcp --dport 8735 -j DROP\n")
+        gaps = doctor.ufw_gaps(8735, ["192.168.1.0/24"], [])
+        assert gaps["denied"] == [] and gaps["blocked"] == ["Wi-Fi/LAN"] and gaps["cmds"] == [lan_cmd]
+
+
 def test_vpn_probes_run_concurrently(monkeypatch):
     import threading
     barrier = threading.Barrier(2, timeout=2)

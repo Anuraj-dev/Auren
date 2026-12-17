@@ -875,7 +875,10 @@ def firewall(port: int, bound: list[dict]) -> dict:
     why = " ".join(parts)
     if gaps["denied"]:
         why += " A ufw deny rule blocks Auren's port: sudo ufw status numbered shows it, to delete."
-    return {"why": why, "cmds": gaps["cmds"]}
+    out = {"why": why, "cmds": gaps["cmds"]}
+    if unknown:
+        out["unverified"] = unknown
+    return out
 
 
 PKEXEC = "/usr/bin/pkexec"
@@ -934,10 +937,9 @@ def _allow(as_json: bool) -> int:
     if why := allow(fw["cmds"]):
         return done(why, False)
     if after := firewall(port, bound):
-        why = after.get("unknown") or after.get("why", "")
-        if not why.startswith("Couldn't check"):
-            why = "ufw ran, but still keeps phones out: auren doctor says why."
-        return done(why, False)
+        if after.get("unverified"):
+            return done(after["why"], False)             # keep the complete mixed diagnostic
+        return done(after.get("unknown") or "ufw ran, but still keeps phones out: auren doctor says why.", False)
     return done(f"Done: ufw lets phones in on port {port}.", True)
 
 
