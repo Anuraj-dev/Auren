@@ -13,6 +13,13 @@
 - **Tag people on Discord** ("tell Sam on Discord, and tag him"), with Auren's own browser extension. Auren tags
   only when you ask for it.
 
+### Added
+
+- **Phone remote over NetBird.** Auren now discovers both Tailscale and NetBird (100.64.0.0/10), binds its
+  phone server to each active VPN address on its verified interface, remembers each provider's address while
+  it is off, and generates interface-scoped ufw rules (`auren phone allow`) for NetBird alongside Tailscale.
+  Existing phone pairings and API v1 clients keep working; Android labels for NetBird follow in the app.
+
 ### Changed
 
 - **Auren works where you can see it** (Linux, with Auren's own browser extension). A site you installed as a
