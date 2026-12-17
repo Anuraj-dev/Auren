@@ -320,8 +320,8 @@ def _herdr_check(g: str, what: str, mac: bool) -> Check:
 
 
 def phone_checks() -> list[Check]:
-    """The phone remote: off by config, its two paths (Tailscale, the same Wi-Fi/LAN), each address the server
-    listens on, and the phones. One missing path is a warning, not a failure: the other still works."""
+    """The phone remote: off by config, its VPN paths (Tailscale, NetBird) and the same Wi-Fi/LAN, each address
+    the server listens on, and the phones. One missing path is a warning, not a failure: another still works."""
     from . import phone
     from .settings import current as settings
     g = "Phone"
@@ -333,24 +333,37 @@ def phone_checks() -> list[Check]:
     lan = conf.get("phone.lan", True) is not False
     out = []
     addrs, missing = phone.addresses(lan)
-    ts = next((ip for ip, via in addrs if via == "tailscale"), None)
-    why_ts = missing.get("tailscale", "")
-    out.append(Check(g, "Tailscale", OK, ts) if ts else Check(
-        g, "Tailscale", WARN, f"{why_ts}: the phone works only on the same Wi-Fi"
-        + ("" if "installed" in why_ts or phone.known_tailscale() else " for now (phones learn the Tailscale address"
-           " the next time they connect after it's on)"),
-        ("install Tailscale (tailscale.com/download/mac, or the App Store) and turn it on" if mac else
-         "install Tailscale (omarchy install tailscale) and run: tailscale up") if "installed" in why_ts
-        else phone.tailscale_up()))
+    by_via = {via: ip for ip, via in addrs}
+    states = {via: (by_via.get(via), missing.get(via, "")) for via in phone.VNPS}
+    shown = [via for via, (ip, why) in states.items() if ip or (why and "isn't installed" not in why)]
+    if not shown:                       # neither installed: one optional hint, as before
+        states["tailscale"] = (None, states["tailscale"][1] or "Tailscale isn't installed")
+        shown = ["tailscale"]
+    for via in shown:
+        ip, why = states[via]
+        name = phone.VPN_NAMES[via]
+        if ip:
+            out.append(Check(g, name, OK, ip))
+            continue
+        if "isn't installed" in why:
+            fix = ("install Tailscale (tailscale.com/download/mac, or the App Store) and turn it on" if mac else
+                   "install Tailscale (omarchy install tailscale) and run: tailscale up") if via == "tailscale" else \
+                  ("install NetBird and turn it on" if mac else "install NetBird and run: netbird up")
+        else:
+            fix = phone.tailscale_up() if via == "tailscale" else phone.netbird_up()
+        detail = why or f"{name} is off"
+        if "isn't installed" not in detail and not phone.known_vpn(via):
+            detail += f" for now (phones learn the {name} address the next time they connect after it's on)"
+        out.append(Check(g, name, WARN, detail, fix))
     lan_ips = [ip for ip, via in addrs if via == "lan"]
     if not lan:
-        out.append(Check(g, "Wi-Fi/LAN", OK, "off (phone.lan = false): Tailscale only"))
+        out.append(Check(g, "Wi-Fi/LAN", OK, "off (phone.lan = false): VPN only"))
     else:
         out.append(Check(g, "Wi-Fi/LAN", OK, ", ".join(lan_ips)) if lan_ips else Check(
-            g, "Wi-Fi/LAN", WARN, f"{missing.get('lan', 'none')}: the phone works only over Tailscale", ""))
+            g, "Wi-Fi/LAN", WARN, f"{missing.get('lan', 'none')}: the phone works only over a VPN", ""))
     if not addrs:
-        out.append(Check(g, "phone server", FAIL if wanted else WARN, "nowhere to listen: no Tailscale and no Wi-Fi/LAN",
-                         f"{phone.tailscale_up()}, or join a Wi-Fi network"))
+        out.append(Check(g, "phone server", FAIL if wanted else WARN, "nowhere to listen: no VPN and no Wi-Fi/LAN",
+                         "turn Tailscale or NetBird on, or join a Wi-Fi network"))
     st = phone.status()
     if mac:
         from .mac import service
@@ -361,7 +374,7 @@ def phone_checks() -> list[Check]:
         restart, start = "systemctl --user restart auren", "systemctl --user start auren"
     if st.get("on"):
         for a in st.get("addrs") or []:
-            path = "Tailscale" if a.get("via") == "tailscale" else "Wi-Fi/LAN"
+            path = phone.VPN_NAMES.get(a.get("via"), "Wi-Fi/LAN")
             out.append(Check(g, f"listening on {a['ip']}", OK, f"port {st['port']}, HTTPS ({path})")
                        if a.get("ok") else Check(g, f"listening on {a['ip']}", WARN, a.get("why", ""), "set phone.port"))
         if st.get("fp"):
@@ -375,7 +388,8 @@ def phone_checks() -> list[Check]:
         from .mac.doctor import firewall_check as mac_firewall
         fw = mac_firewall(int(conf.get("phone.port") or 8735)) if addrs else None
     else:
-        fw = firewall_check(int(conf.get("phone.port") or 8735), phone.lan_networks(lan_ips), bool(ts)) \
+        vpns = phone.vpn_links([{"ip": ip, "via": via} for ip, via in addrs if via in phone.VPN_NAMES])
+        fw = firewall_check(int(conf.get("phone.port") or 8735), phone.lan_networks(lan_ips), vpns) \
             if addrs else None
     if fw:
         out.append(fw)
@@ -390,11 +404,12 @@ def phone_checks() -> list[Check]:
 UFW_RULES = Path("/etc/ufw/user.rules")
 
 
-def firewall_check(port: int, lan_nets: list[str], tailscale: bool) -> Check | None:
+def firewall_check(port: int, lan_nets: list[str], vpns: list[dict]) -> Check | None:
     """Omarchy turns ufw on, and ufw drops incoming connections, so a phone can't reach the server until the port
-    is allowed. `lan_nets`: the subnets the server listens on (phone.lan_networks). None when ufw isn't running."""
+    is allowed. `lan_nets`: the subnets the server listens on (phone.lan_networks); `vpns`: the active VPN paths
+    (phone.vpn_links). None when ufw isn't running."""
     try:
-        gaps = ufw_gaps(port, lan_nets, tailscale)
+        gaps = ufw_gaps(port, lan_nets, vpns)
     except OSError as e:
         return Check("Phone", "firewall", WARN, f"ufw is on, but its rules couldn't be read ({e.strerror or e})",
                      "sudo ufw status")
@@ -434,11 +449,11 @@ def _decides(source, path, allow: bool) -> bool:
     return path.subnet_of(source) if allow else path.overlaps(source)
 
 
-def ufw_gaps(port: int, lan_nets: list[str], tailscale: bool) -> dict | None:
-    """Where ufw keeps phones out of `port`: {"blocked": the paths ("Wi-Fi/LAN", "Tailscale"), "denied": those of
-    them a deny rule blocks (an allow added after it wouldn't count), "cmds": the ufw commands that open just this
-    port on the other blocked ones}. None when ufw isn't running; OSError when it is but its rules can't be read
-    (they're world-readable, so this needs no root)."""
+def ufw_gaps(port: int, lan_nets: list[str], vpns: list[dict]) -> dict | None:
+    """Where ufw keeps phones out of `port`: {"blocked": the paths ("Wi-Fi/LAN", "Tailscale", "NetBird"),
+    "denied": those of them a deny rule blocks (an allow added after it wouldn't count), "cmds": the ufw
+    commands that open just this port on the other blocked ones}. None when ufw isn't running; OSError when it
+    is but its rules can't be read (they're world-readable, so this needs no root)."""
     try:
         rules = UFW_RULES.read_text()
     except FileNotFoundError:
@@ -451,10 +466,24 @@ def ufw_gaps(port: int, lan_nets: list[str], tailscale: bool) -> dict | None:
         return None
     # ufw takes the first rule that matches, so each path is decided by the first rule that lets in all of it
     # (an allow) or keeps out any of it (a deny). Each LAN subnet separately: a rule for another subnet, or for
-    # part of this one, doesn't open it. Tailscale's own firewall rules (on unless tailscale up
-    # --netfilter-mode=off/nodivert) let everything on tailscale0 in, before ufw sees it.
+    # part of this one, doesn't open it. Each VPN path separately, on its verified interface and source subnet:
+    # Tailscale's own firewall rules (on unless tailscale up --netfilter-mode=off/nodivert) let everything on
+    # tailscale0 in, before ufw sees it.
+    from . import phone
     nets = {ipaddress.ip_network(n, strict=False): None for n in lan_nets}     # None: no rule decided it yet
-    ts = None if tailscale and not _tailscale_lets_in() else True
+    paths = []                                  # [via, interface, source network, decision | None]
+    for v in vpns if isinstance(vpns, list) else []:
+        via, iface, net = v.get("via"), v.get("iface"), v.get("net")
+        if isinstance(net, str):
+            try:
+                net = ipaddress.ip_network(net, strict=False)
+            except ValueError:
+                continue
+        if via not in phone.VPN_NAMES or not iface or not isinstance(net, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
+            continue
+        decided = True if via == "tailscale" and _tailscale_lets_in() else None
+        paths.append([via, iface, net, decided])
+    vpn_ifaces = {p[1] for p in paths}
     for line in rules.splitlines():
         target = re.search(r"-j (ACCEPT|DROP|REJECT)\b", line)
         if not line.startswith("-A ufw-user-input") or not target:
@@ -473,20 +502,22 @@ def ufw_gaps(port: int, lan_nets: list[str], tailscale: bool) -> dict | None:
             net = ipaddress.ip_network(src[1], strict=False) if src else None
         except ValueError:
             continue
-        if ts is None and (not dev or dev[1] == "tailscale0") and _decides(net, TAILNET, allow):
-            ts = allow
+        for p in paths:
+            if p[3] is None and (not dev or dev[1] == p[1]) and _decides(net, p[2], allow):
+                p[3] = allow
         for n in nets:
             # An allow on another interface isn't counted (it might not be this one); a deny is, to be safe.
-            if nets[n] is None and (not dev or not allow and dev[1] != "tailscale0") and _decides(net, n, allow):
+            if nets[n] is None and (not dev or not allow and dev[1] not in vpn_ifaces) and _decides(net, n, allow):
                 nets[n] = allow
     cmds = [["ufw", "allow", "from", str(n), "to", "any", "port", str(port), "proto", "tcp", "comment", "auren phone"]
             for n, ok in nets.items() if ok is None]
-    if ts is None:
-        cmds.append(["ufw", "allow", "in", "on", "tailscale0", "from", str(TAILNET), "to", "any", "port", str(port),
-                     "proto", "tcp", "comment", "auren phone"])
-    paths = (("Wi-Fi/LAN", list(nets.values())), ("Tailscale", [ts]))
-    return {"blocked": [p for p, oks in paths if any(ok is not True for ok in oks)],
-            "denied": [p for p, oks in paths if False in oks], "cmds": cmds}
+    for _via, iface, net, ok in paths:
+        if ok is None:
+            cmds.append(["ufw", "allow", "in", "on", iface, "from", str(net), "to", "any", "port", str(port),
+                         "proto", "tcp", "comment", "auren phone"])
+    lifted = (("Wi-Fi/LAN", list(nets.values())), *((phone.VPN_NAMES[p[0]], [p[3]]) for p in paths))
+    return {"blocked": [label for label, oks in lifted if any(ok is not True for ok in oks)],
+            "denied": [label for label, oks in lifted if False in oks], "cmds": cmds}
 
 
 def _tailscale_lets_in() -> bool:
