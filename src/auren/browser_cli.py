@@ -128,6 +128,9 @@ def setup(name: str | None, yes: bool, open_store: bool, wait: float) -> int:
         if opened:
             print(f"\nThe {tool} page is open in {kind.name}: click its Add button "
                   f"(\"Add to {kind.name.split()[-1]}\"), then confirm.")
+            if len(obu.profiles(kind)) > 1:
+                print(f"{kind.name} has several profiles: add it in the one Auren should work in. If the page opened "
+                      f"in another one, open it there: {backend.STORE_URL}")
         elif added():
             print(f"\nThe extension is already in {kind.name}: restart {kind.name} (or turn the extension off and on) "
                   "so it connects to the newly registered host.")

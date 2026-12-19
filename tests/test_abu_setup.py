@@ -219,6 +219,19 @@ def test_auren_browser_setup_and_status_on_a_new_install(fresh, monkeypatch, cap
     assert "not set up (the abu extension isn't added in Brave)" in out
 
 
+def test_with_several_profiles_setup_says_which_one_to_add_it_in(fresh, monkeypatch, capsys):
+    release(monkeypatch)
+    assert browser_cli.main(["setup", "brave", "--yes", "--wait", "0.01"]) == 1
+    assert "several profiles" not in capsys.readouterr().out
+    brave = fresh["brave"]
+    (brave / "Profile 2").mkdir()
+    (brave / "Local State").write_text(json.dumps({"profile": {"last_used": "Default", "info_cache": {
+        "Default": {"name": "Me"}, "Profile 2": {"name": "Work"}}}}))
+    assert browser_cli.main(["setup", "brave", "--yes", "--wait", "0.01"]) == 1
+    out = capsys.readouterr().out
+    assert "Brave has several profiles" in out and abu_setup.STORE_URL in out.split("several profiles")[1]
+
+
 def test_the_setup_tool_asks_then_sets_up_abu(fresh, monkeypatch, tmp_path):
     release(monkeypatch)
     rt = tools.Runtime(tmp_path / "t.sock")
