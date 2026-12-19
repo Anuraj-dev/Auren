@@ -28,9 +28,9 @@ from pathlib import Path
 from . import abu_client, browsers, obu
 from .obu import SetupError
 
-VERSION = "0.1.1"
+VERSION = "0.1.3"
 RELEASE = "https://github.com/kvm404/auren-browser-use/releases/download/v{v}/abu-v{v}-x86_64-linux.tar.gz"
-SHA256 = "7f5bee221f364f947ee6a40f42e8f7ba749fdf7a6e801a99e6063677ad3d0b65"
+SHA256 = "fc69264834c6bc296582ef12e50c5617ddd70cd65d79b16b440163e74e15a209"
 STORE_URL = "https://chromewebstore.google.com/detail/bmmgmgfkcpleokihmkckkpmfkipageam"
 HOST_NAME = "dev.auren.abu"
 

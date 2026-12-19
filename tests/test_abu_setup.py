@@ -26,7 +26,7 @@ def fresh(tmp_path, monkeypatch):
     (brave / "Default").mkdir(parents=True)
     (brave / "Local State").write_text(json.dumps({"profile": {"last_used": "Default",
                                                                "info_cache": {"Default": {"name": "Me"}}}}))
-    st = {"calls": [], "path": {}, "version": "0.1.1", "setup_fails": "", "loaded": "not_loaded", "spawned": [],
+    st = {"calls": [], "path": {}, "version": abu_setup.VERSION, "setup_fails": "", "loaded": "not_loaded", "spawned": [],
           "brave": brave}
 
     def run(binary, *args, timeout=30):
@@ -104,8 +104,9 @@ def test_setup_downloads_registers_opens_the_store_and_switches_to_abu(fresh, mo
     fetched = release(monkeypatch)
     result = abu_setup.setup(BRAVE)
     own = str(abu_setup.own_binary())
-    assert fetched == ["https://github.com/kvm404/auren-browser-use/releases/download/v0.1.1/"
-                       "abu-v0.1.1-x86_64-linux.tar.gz"]
+    v = abu_setup.VERSION
+    assert fetched == [f"https://github.com/kvm404/auren-browser-use/releases/download/v{v}/"
+                       f"abu-v{v}-x86_64-linux.tar.gz"]
     assert (own, "setup", "brave", "--no-open") in fresh["calls"]
     assert fresh["spawned"] == [["brave", abu_setup.STORE_URL]] and result.opened_store and not result.loaded
     assert settings.current()["browser.use"] == "abu"
@@ -210,7 +211,7 @@ def test_auren_browser_setup_and_status_on_a_new_install(fresh, monkeypatch, cap
     release(monkeypatch)
     assert browser_cli.main(["setup", "brave", "--yes", "--wait", "0"]) == 0
     out = capsys.readouterr().out
-    assert "downloads abu 0.1.1" in out and abu_setup.STORE_URL in out and "Open Browser Use" not in out
+    assert f"downloads abu {abu_setup.VERSION}" in out and abu_setup.STORE_URL in out and "Open Browser Use" not in out
     integrations._cache.clear()
     assert browser_cli.main([]) == 1
     out = capsys.readouterr().out
@@ -224,7 +225,7 @@ def test_the_setup_tool_asks_then_sets_up_abu(fresh, monkeypatch, tmp_path):
     rt.set_level("free")
     rt.new_turn("daemon")
     asked = json.loads(rt.call("daemon", "browser_setup", {"browser": "brave"})[0])
-    assert asked["status"] == "needs_confirmation" and "download abu 0.1.1" in asked["ask_user"]
+    assert asked["status"] == "needs_confirmation" and f"download abu {abu_setup.VERSION}" in asked["ask_user"]
     assert not any(c[1] == "setup" for c in fresh["calls"])
     rt.new_turn("daemon")
     [outcome] = rt.answer("daemon", True)
@@ -269,4 +270,4 @@ def test_doctor_takes_aurens_own_copy_and_names_an_old_abu(fresh, monkeypatch):
     fresh["path"]["abu"], fresh["version"] = "/usr/bin/abu", "0.1.0"
     monkeypatch.setattr(doctor, "_command", lambda *a, **k: doctor.Check("Optional", "abu", doctor.OK, ""))
     line = doctor._abu_check("Optional", "/services")
-    assert "0.1.0 is older than 0.1.1" in line.detail and "yay -S abu-bin" in line.fix
+    assert f"0.1.0 is older than {abu_setup.VERSION}" in line.detail and "yay -S abu-bin" in line.fix
