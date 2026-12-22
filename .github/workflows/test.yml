@@ -210,12 +210,32 @@ jobs:
           cache: gradle
       - run: ./gradlew --no-daemon assembleDebug testDebugUnitTest
 
+  # Phonon's library for the android-apk job below, built on main when its cache is missing. A PR can restore
+  # main's caches but not another PR's, so this is what lets every PR skip the build.
+  phonon-library:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4      # the same path and key as in android-apk, or it finds nothing
+        id: phonon
+        with:
+          path: android/app/src/main/jniLibs/arm64-v8a/libptts_ffi.so
+          key: phonon-library-${{ hashFiles('android/native/build-phonon.sh') }}
+          lookup-only: true
+      - name: Build Phonon's library
+        if: steps.phonon.outputs.cache-hit != 'true'
+        run: android/native/build-phonon.sh
+
   # The full phone app, to try a PR on a real phone: Phonon's library (Auren's own voice), signed with the
   # release key, so the real release later installs over it. A download on the run (auren-phone-test),
-  # kept 14 days. Only for PRs from this repository: a fork's PR gets no secrets (and no key). After the android
-  # job, which validates Gradle's wrapper before anything runs with the release key.
+  # kept 14 days. Only for PRs from this repository: a fork's PR gets no secrets (and no key). It runs
+  # beside the android job, so it validates Gradle's wrapper itself before anything runs with the release key.
   android-apk:
-    needs: [changes, android]
+    needs: changes
     if: >-
       needs.changes.outputs.android == 'true' && github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
@@ -225,18 +245,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@v4     # before the release key is here
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
-      - uses: actions/cache@v4      # the same cache the release workflow uses
+      # The finished library, not Rust's build folder: that is rebuilt from nothing once the runner's Rust changes.
+      # The script pins the source, so its hash is the key. A release doesn't use this: it builds its own.
+      - uses: actions/cache@v4
+        id: phonon
         with:
-          path: |
-            ~/.cache/auren-build
-            ~/.cargo/bin/cargo-ndk
-          key: phonon-${{ hashFiles('android/native/build-phonon.sh') }}
+          path: android/app/src/main/jniLibs/arm64-v8a/libptts_ffi.so
+          key: phonon-library-${{ hashFiles('android/native/build-phonon.sh') }}
       - name: Build Phonon's library
+        if: steps.phonon.outputs.cache-hit != 'true'
         run: android/native/build-phonon.sh
       - name: The release key
         env:
