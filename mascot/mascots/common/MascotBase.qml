@@ -95,6 +95,8 @@ Item {
     if (mood !== "error") happyTimer.restart()      // no smile on top of the sorry face
   }
   function cheer() { happyTimer.interval = 1100; happyTimer.restart() }
+  // It has said its piece. After a question it waits for the answer instead (awaiting arrives with the mood).
+  function spoken() { if (mood === "idle" && !awaiting) cheer() }
 
   Timer { id: happyTimer; interval: 1300; onRunningChanged: c.happy = running }
 
@@ -117,7 +119,7 @@ Item {
   property string lastMood: mood
   onMoodChanged: {
     if (mood === "speaking" && lastMood !== "speaking") pokeAnim.restart()
-    if (lastMood === "speaking" && mood === "idle") cheer()
+    if (lastMood === "speaking" && mood === "idle") Qt.callLater(spoken)
     if (lastMood === "starting" && mood === "idle") poke()
     if (mood === "error") happyTimer.stop()
     lastMood = mood
