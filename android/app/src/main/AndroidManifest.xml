@@ -18,6 +18,9 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <queries>
+        <!-- The VPN apps the "Can't reach" card opens (Protocol.vpnButtons) -->
+        <package android:name="com.tailscale.ipn" />
+        <package android:name="io.netbird.client" />
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>

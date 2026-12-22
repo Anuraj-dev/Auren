@@ -3,7 +3,7 @@
 <p align="center">
   A voice assistant for Omarchy and macOS.<br>
   Talk to it, and it opens apps, plays music, messages friends and runs coding agents in herdr.<br>
-  Talk to it from your Android phone too, at home or anywhere over Tailscale or NetBird.
+  Talk to it from your Android phone too, at home or anywhere over Tailscale.
 </p>
 
 <p align="center">
@@ -113,8 +113,8 @@ the PC does the work, with the same brain, tools and safety level as at the desk
 3. In the app, tap **Pair** and scan the QR code.
 
 The phone reaches the PC on the same Wi-Fi. To use it away from home, install
-[Tailscale](https://tailscale.com) or [NetBird](https://netbird.io) on both. The app moves between Wi-Fi
-and the VPN by itself, and you never need to pair again when the VPN comes or goes.
+[Tailscale](https://tailscale.com) on both ([NetBird](https://netbird.io) works too). The app moves between
+Wi-Fi and the VPN by itself, and you never need to pair again when the VPN comes or goes.
 
 In the app:
 

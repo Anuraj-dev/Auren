@@ -23,6 +23,24 @@ fun isOverlay(host: String): Boolean {
     return n[0] == 100 && n[1] in 64..127
 }
 
+/** A button that opens a VPN app, or its Play Store page when it isn't installed. */
+data class VpnButton(val label: String, val pkg: String, val installed: Boolean, val main: Boolean)
+
+const val TAILSCALE_APP = "com.tailscale.ipn"
+const val NETBIRD_APP = "io.netbird.client"
+
+/**
+ * What the phone offers when it can't reach the PC from away: Tailscale first and the main one, NetBird beside
+ * it. The installed ones are opened; with neither, both can be got, Tailscale as the main button.
+ */
+fun vpnButtons(tailscale: Boolean, netbird: Boolean): List<VpnButton> = when {
+    tailscale || netbird -> listOfNotNull(
+        VpnButton("Open Tailscale", TAILSCALE_APP, true, true).takeIf { tailscale },
+        VpnButton("Open NetBird", NETBIRD_APP, true, !tailscale).takeIf { netbird },
+    )
+    else -> listOf(VpnButton("Get Tailscale", TAILSCALE_APP, false, true), VpnButton("Get NetBird", NETBIRD_APP, false, false))
+}
+
 /** Provider labels for the PC's `via` field; a newer PC or provider falls back to "VPN". */
 val VPN_LABELS = mapOf("tailscale" to "Tailscale", "netbird" to "NetBird")
 

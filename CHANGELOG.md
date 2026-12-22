@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The phone remote works over NetBird too.** Tailscale stays the way to reach your PC from anywhere; if you
+  use NetBird instead (or as well), Auren finds it by itself, the panel and the app say which one a phone uses,
+  and "Let phones in" opens the firewall for it. When the app can't reach the PC it offers to open Tailscale or
+  NetBird, whichever you have, or to get Tailscale. Pairings you have keep working.
+
 ## 0.1.14
 
 ### Added
@@ -12,15 +21,6 @@
   has the binding. Super+A still toggles.
 - **Tag people on Discord** ("tell Sam on Discord, and tag him"), with Auren's own browser extension. Auren tags
   only when you ask for it.
-
-### Added
-
-- **Phone remote over NetBird.** Auren now discovers both Tailscale and NetBird (100.64.0.0/10), binds its
-  phone server to each active VPN address as reported by that provider's client, remembers each provider's
-  address while it is off, and generates interface-scoped ufw rules (`auren phone allow`, using each VPN's
-  verified local interface) for NetBird alongside Tailscale.
-  Existing phone pairings and API v1 clients keep working; the Android app labels `via` as Tailscale, NetBird
-  or VPN, and older app releases show NetBird as Tailscale until updated.
 
 ### Changed
 

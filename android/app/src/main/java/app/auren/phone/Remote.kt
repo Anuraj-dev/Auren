@@ -791,7 +791,7 @@ object Remote {
         when {
             wrongPc != null -> "Something at $wrongPc answered, but it isn't ${p.pc}: its certificate doesn't match the code."
             refused -> "Auren isn't serving on ${p.pc}. Is the daemon running? Try auren doctor."
-            else -> "Can't reach ${p.pc}. Is this phone on the same Wi-Fi, or on a VPN (Tailscale or NetBird)?"
+            else -> "Can't reach ${p.pc}. Is this phone on the same Wi-Fi, or on Tailscale (or NetBird)?"
         }
     }
 

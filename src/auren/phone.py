@@ -1119,7 +1119,7 @@ def main(argv: list[str] | None = None) -> int:
     print("Scan this with the Auren app (Pair), or paste the line below into it:\n")
     print(uri + "\n")
     where = ", ".join(f"{a['ip']} ({VPN_NAMES.get(a['via'], 'Wi-Fi/LAN')})" for a in bound)
-    print(f"It works once, for {PAIR_TTL // 60} minutes, from a phone on the same Wi-Fi or VPN (Tailscale, NetBird): {where},"
+    print(f"It works once, for {PAIR_TTL // 60} minutes, from a phone on the same Wi-Fi or on Tailscale (or NetBird): {where},"
           f" port {st['port']}.")
     if warn := vpn_warn(st):
         print(f"\n{warn}")

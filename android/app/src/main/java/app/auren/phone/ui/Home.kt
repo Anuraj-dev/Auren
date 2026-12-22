@@ -16,6 +16,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -158,14 +160,15 @@ private fun LinkPill(link: Link) {
     }
 }
 
-/** What's wrong with the link, and the one thing to do about it. */
+/** What's wrong with the link, and what to do about it. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LinkCard(link: Link, onPairAgain: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val pc = Remote.store.pc?.name ?: "your PC"
     val (title, body) = when (link.kind) {
         LinkKind.UNREACHABLE -> "Can't reach $pc" to
-            "Is it awake? At home, join its Wi-Fi. Away, turn on Tailscale or NetBird on this phone and the PC."
+            "Is it awake? At home, join its Wi-Fi. Away, turn on Tailscale (or NetBird) on this phone and the PC."
         LinkKind.SERVER_OFF -> "$pc is up, Auren isn't" to "Start Auren on the PC. If it is running, auren doctor says why the phone server is off."
         LinkKind.REVOKED -> "This phone was unpaired" to "Its key was revoked on the PC. Pair again with auren phone pair."
         else -> "" to ""
@@ -176,15 +179,21 @@ private fun LinkCard(link: Link, onPairAgain: () -> Unit) {
     ) {
         Text(title, color = Au.Text, fontSize = 15.sp)
         Text(body, color = Au.Dim, fontSize = 13.sp, modifier = Modifier.padding(top = 3.dp))
-        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (link.kind) {
-                LinkKind.UNREACHABLE -> GoldButton("VPN settings") {
-                    runCatching {
-                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
-                    }.onFailure {
-                        runCatching {
-                            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_SETTINGS))
+                LinkKind.UNREACHABLE -> {
+                    val pm = ctx.packageManager
+                    fun has(pkg: String) = pm.getLaunchIntentForPackage(pkg) != null
+                    for (b in vpnButtons(has(TAILSCALE_APP), has(NETBIRD_APP))) {
+                        val open = {
+                            val intent = pm.getLaunchIntentForPackage(b.pkg)
+                                ?: android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://play.google.com/store/apps/details?id=${b.pkg}"))
+                            runCatching { ctx.startActivity(intent) }
+                            Unit
                         }
+                        if (b.main) GoldButton(b.label, onClick = open) else QuietButton(b.label, onClick = open)
                     }
                 }
                 LinkKind.REVOKED -> GoldButton("Pair again", onClick = onPairAgain)

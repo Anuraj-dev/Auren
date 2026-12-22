@@ -367,7 +367,7 @@ def phone_checks() -> list[Check]:
             g, "Wi-Fi/LAN", WARN, f"{missing.get('lan', 'none')}: the phone works only over a VPN", ""))
     if not addrs:
         out.append(Check(g, "phone server", FAIL if wanted else WARN, "nowhere to listen: no VPN and no Wi-Fi/LAN",
-                         "turn Tailscale or NetBird on, or join a Wi-Fi network"))
+                         f"{phone.tailscale_up()}, or join a Wi-Fi network"))
     st = phone.status()
     if mac:
         from .mac import service

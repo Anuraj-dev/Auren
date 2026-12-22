@@ -221,4 +221,14 @@ class ProtocolTest {
         assertEquals("codex-effort", set.getString("name"))
         assertEquals("high", set.getString("value"))
     }
+
+    @Test
+    fun `can't reach offers tailscale first and netbird beside it`() {
+        fun labels(ts: Boolean, nb: Boolean) = vpnButtons(ts, nb).map { (if (it.main) "*" else "") + it.label }
+        assertEquals(listOf("*Open Tailscale"), labels(ts = true, nb = false))
+        assertEquals(listOf("*Open NetBird"), labels(ts = false, nb = true))
+        assertEquals(listOf("*Open Tailscale", "Open NetBird"), labels(ts = true, nb = true))
+        assertEquals(listOf("*Get Tailscale", "Get NetBird"), labels(ts = false, nb = false))
+        assertEquals(listOf(TAILSCALE_APP, NETBIRD_APP), vpnButtons(false, false).map { it.pkg })
+    }
 }
