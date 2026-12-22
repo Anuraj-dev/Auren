@@ -11,7 +11,7 @@ import qs.Ui
 //   click         the panel, laid out like Omarchy's settings panels: a header (status, Close), the
 //                 pages on the left, the page on the right, and Auren's on/off, restart and log below:
 //                   Home     the live mascot (click it to talk), status, Yes/No when it asks, last exchange, quick switches
-//                   Mascot   Auren or Veyra; speech bubble, sleep animation, voice follows mascot, fade, size
+//                   Mascot   Auren, Veyra or Neri; speech bubble, sleep animation, voice follows mascot, fade, size
 //                   Voice    spoken replies in English, spoken progress, voice (voiceChoices), speed, volume,
 //                            pause, test; listening: auto-send and its delay
 //                   Brain    auto / Claude / Codex, Claude's effort, how much it asks before risky actions, today's numbers
@@ -49,7 +49,8 @@ Panel {
   // ---- the mascots ----------------------------------------------------------------------------
   readonly property var mascots: [
     { kind: "auren", name: "Auren", tip: "hover-bot", color: "#F5B83D", voice: "Trevor", hello: "Hey, I'm Auren." },
-    { kind: "veyra", name: "Veyra", tip: "fox spirit", color: "#A08BF7", voice: "Juniper", hello: "Hi, I'm Veyra." }
+    { kind: "veyra", name: "Veyra", tip: "fox spirit", color: "#A08BF7", voice: "Juniper", hello: "Hi, I'm Veyra." },
+    { kind: "neri", name: "Neri", tip: "jellyfish", color: "#8C86E8", voice: "Everly", hello: "Hi, I'm Neri." }
   ]
   function mascotOf(k) { return mascots.find(function(m) { return m.kind === k }) }
   readonly property string kind: mascotOf(mascotPrefs.mascot) ? mascotPrefs.mascot : "auren"
@@ -57,6 +58,12 @@ Panel {
   readonly property color accent: mascot.color
   function mascotFile(k) {
     return "file://" + dataDir + "/mascot/mascots/" + k + "/" + k.charAt(0).toUpperCase() + k.slice(1) + ".qml"
+  }
+  // The unit for a live mascot in a w x h box: whole or half pixels. A tall one (Neri) comes out smaller; the
+  // empty rows above a head may stick out of the box.
+  function mascotUnit(item, w, h) {
+    var tall = item.implicitHeight / item.u - item.padTop - 1
+    return Math.floor(Math.min(w / 24, h / Math.max(18, tall + 3)) * 2) / 2
   }
 
   // ---- auren's state ------------------------------------------------------------------------
@@ -97,7 +104,7 @@ Panel {
   readonly property var tts: st.tts || ({ speed: 1.0, volume: 1.0, pause: 0.0 })
   // Phonon's voices Auren offers, the default first: the same list as VOICES in src/auren/voice.py.
   readonly property var voiceChoices: [
-    { value: "Everly", label: "Everly", tip: "US female, the default: click to hear her" },
+    { value: "Everly", label: "Everly", tip: "US female, the default and Neri's voice: click to hear her" },
     { value: "Juniper", label: "Juniper", tip: "US female, Veyra's voice: click to hear her" },
     { value: "Hugh", label: "Hugh", tip: "UK male: click to hear him" },
     { value: "Trevor", label: "Trevor", tip: "US male, Auren's voice: click to hear him" }
@@ -1144,7 +1151,7 @@ Panel {
                   active: root.opened && root.page === 0
                   anchors.centerIn: parent
                   source: root.mascotFile(root.kind)
-                  onLoaded: item.u = Math.floor(heroBox.width / 24 * 2) / 2
+                  onLoaded: item.u = root.mascotUnit(item, heroBox.width, heroBox.height)
                 }
                 Binding { target: hero.item; property: "mood"; value: root.mood === "off" ? "idle" : root.mood; when: hero.status === Loader.Ready }
                 Binding { target: hero.item; property: "off"; value: root.mood === "off"; when: hero.status === Loader.Ready }
@@ -1346,7 +1353,7 @@ Panel {
                       active: root.opened && root.page === 1
                       anchors.centerIn: parent
                       source: root.mascotFile(card.modelData.kind)
-                      onLoaded: { item.u = Math.floor(preview.height / 18 * 2) / 2; item.sleepAnimation = false }
+                      onLoaded: { item.u = root.mascotUnit(item, preview.width, preview.height); item.sleepAnimation = false }
                     }
                     Binding { target: previewLoader.item; property: "hovered"; value: cardMouse.containsMouse; when: previewLoader.status === Loader.Ready }
                   }
@@ -1412,7 +1419,7 @@ Panel {
             Toggle {
               width: parent.width
               label: "Voice follows mascot"
-              description: root.mascots.map(function(m) { return m.name + " speaks with " + m.voice }).join(", ")
+              description: root.mascots.map(function(m) { return m.name + ": " + m.voice }).join(", ")
               checked: mascotPrefs.matchVoice
               foreground: root.fg; fontFamily: root.font
               hasCursor: root.has(3)

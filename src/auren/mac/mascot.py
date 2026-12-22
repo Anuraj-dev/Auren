@@ -544,7 +544,7 @@ def main() -> int:
     mascot_menu = menu.addMenu("Mascot")
     mascot_group = QActionGroup(mascot_menu)
     kinds = {n: item(n.title(), lambda checked=False, n=n: window_ui.setMascot(n), mascot_menu, True, mascot_group)
-             for n in ("auren", "veyra")}
+             for n in settings_window.MASCOTS}
     mascot_menu.addSeparator()
     shown = item("Show mascot", lambda checked=False: bridge.set_hidden(not checked), mascot_menu, True)
     item("Reset size and place", bridge.reset_place, mascot_menu)

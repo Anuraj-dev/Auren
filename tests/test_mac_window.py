@@ -267,6 +267,9 @@ def test_picking_a_mascot_picks_its_voice_once_auren_is_idle(window):
     assert ctl == ["voice-name Juniper Hi, I'm Veyra."]
     ui.setMascot("nobody")
     assert prefs == [{"mascot": "veyra"}, {"mascot": "auren"}]
+    auren._prefs = {}
+    ui.setMascot("neri")
+    assert ctl[-1] == "voice-name Everly Hi, I'm Neri." and prefs[-1] == {"mascot": "neri"}
 
 
 def test_the_mascot_page_writes_prefs_and_place(window):

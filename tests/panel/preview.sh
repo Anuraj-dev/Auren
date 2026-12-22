@@ -13,7 +13,8 @@
 # people on Open Browser Use, and where the switch is), switchlive (the card asks a stand-in for auren browser
 # switch, and Switch runs it).
 # PANEL_MAX_HEIGHT=500 caps the panel's height like a short screen does. PANEL_PACKAGED=1 shows an install
-# made with the Arch package.
+# made with the Arch package. PANEL_GPU=1 opens a window on your screen and draws with the graphics card: Neri
+# is made of shaders, which the off-screen drawing leaves out. PANEL_MASCOT=neri picks the mascot (auren without it).
 #
 # It runs a separate Quickshell off-screen with Omarchy's own UI parts, except the popup window and the
 # bar button, which are drawn in place (tests/panel/Ui). Every XDG folder points to a temp dir with a
@@ -25,6 +26,10 @@ out="$(realpath -m "${1:-$repo/.panel-preview}")"
 shots="${2:-0,1,2,3,4,4:refused,5,5:pairing,5:firewall,5:app,5:tsoff,5:nophone,6,6:available,6:confirm,6:updating,6:failed,1:cursor}"
 omarchy=/usr/share/omarchy/shell
 [[ -d $omarchy/Ui ]] || { echo "needs the Omarchy shell ($omarchy)" >&2; exit 1; }
+
+# The preview gets its own XDG_RUNTIME_DIR, so the way to your screen has to be a full path.
+display="${WAYLAND_DISPLAY:-wayland-1}"
+[[ $display == /* ]] || display="${XDG_RUNTIME_DIR:-}/$display"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -44,6 +49,8 @@ ln -s "$repo/mascot" "$tmp/data/auren/mascot"
 theme="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy"
 [[ ! -d $theme ]] || ln -s "$theme" "$tmp/config/omarchy"
 [[ ! -d ${XDG_RUNTIME_DIR:-}/hypr ]] || ln -s "$XDG_RUNTIME_DIR/hypr" "$tmp/run/hypr"   # corner rounding
+
+[[ -z ${PANEL_MASCOT:-} ]] || printf '{ "mascot": "%s" }' "$PANEL_MASCOT" >"$tmp/config/auren/mascot.json"
 
 # A sample Auren: idle, and alive (the panel checks the pid's command line for "auren").
 bash -c 'exec -a auren-preview sleep 600' & keeper=$!
@@ -96,8 +103,10 @@ else
 fi
 
 cd "$cfg"
-SHOTS="$shots" OUT="$out" PANEL_MAX_HEIGHT="${PANEL_MAX_HEIGHT:-}" XDG_DATA_HOME="$tmp/data" XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
-  XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+screen=(QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software)
+[[ -z ${PANEL_GPU:-} ]] || screen=(QT_QPA_PLATFORM=wayland WAYLAND_DISPLAY="$display")
+env SHOTS="$shots" OUT="$out" PANEL_MAX_HEIGHT="${PANEL_MAX_HEIGHT:-}" XDG_DATA_HOME="$tmp/data" XDG_RUNTIME_DIR="$tmp/run" XDG_STATE_HOME="$tmp/state" \
+  XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" "${screen[@]}" \
   timeout 120 qs -p "$cfg" 2>&1 | grep -E "ERROR|WARN.*qml|TypeError|ReferenceError" || true
 echo "pages in $out:"
 ls "$out"

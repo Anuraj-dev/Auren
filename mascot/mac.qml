@@ -11,13 +11,15 @@
 //   auren.cursor()     where the pointer is (screen coordinates, like the windows')
 //   auren.placeReset   (signal) the menu's Reset: back to the default corner
 //
-// The mascot's window is just its own size and moves when it's dragged (macOS lets clicks through the
-// transparent parts). The bubble is a second window beside it that ignores the mouse, except while it
-// shows Yes and No. Changes to the bubble's look belong in shell.qml too.
+// The mascot's window is just its own size (plus room to stretch, for one that does: MascotBase.reach)
+// and moves when it's dragged (macOS lets clicks through the transparent parts). The bubble is a second
+// window beside it that ignores the mouse, except while it shows Yes and No. Changes to the bubble's
+// look belong in shell.qml too.
 import QtQuick
 import QtQuick.Window
 import "mascots/veyra"
 import "mascots/auren"
+import "mascots/neri"
 
 Item {
   id: root
@@ -52,13 +54,14 @@ Item {
   property bool dragging: false
   readonly property real size: Math.max(0.6, Math.min(2.2, auren.place.size || 1))
   readonly property real u: Math.round(6 * size * 2) / 2
-  readonly property string kind: ["auren", "veyra"].indexOf(prefs.mascot) >= 0 ? prefs.mascot : "auren"
+  readonly property string kind: ["auren", "veyra", "neri"].indexOf(prefs.mascot) >= 0 ? prefs.mascot : "auren"
   readonly property Item mascot: mascotLoader.item || placeholder
   Item { id: placeholder; property real u: 6; property real padX: 4; property real padTop: 6; implicitWidth: 144; implicitHeight: 108
          property Item hitbox: placeholder; property real bubbleAnchorY: 0; property string mood: "idle"
          function poke() {} }
   Component { id: veyraComponent; Veyra {} }
   Component { id: aurenComponent; Auren {} }
+  Component { id: neriComponent; Neri {} }
   function bindMascot(m) {
     m.u = Qt.binding(() => root.u)
     m.mood = Qt.binding(() => root.mood === "off" ? "idle" : root.mood)
@@ -73,6 +76,11 @@ Item {
     m.watching = Qt.binding(() => root.cursorMoving)
     m.pointerX = Qt.binding(() => (root.hovered ? area.mouseX : root.cursorX - win.x - area.x) / Math.max(1, area.width))
     m.pointerY = Qt.binding(() => (root.hovered ? area.mouseY : root.cursorY - win.y - area.y) / Math.max(1, area.height))
+    m.placeX = Qt.binding(() => root.posX / root.u)
+    m.placeY = Qt.binding(() => root.posY / root.u)
+    m.grabX = Qt.binding(() => area.grabAt.x / root.u - m.padX)
+    m.grabY = Qt.binding(() => area.grabAt.y / root.u - m.padTop)
+    m.dragging = Qt.binding(() => root.dragging)
   }
 
   // ---- the pointer anywhere on screen: the eyes follow it ---------------------------------------
@@ -97,27 +105,37 @@ Item {
   }
 
   // ---- where it is -----------------------------------------------------------------------------
+  // posX/posY is the mascot's own corner, and what's saved; its window starts `room` further out.
+  readonly property int room: Math.ceil((mascot.reach || 0) * mascot.u)
+  property int roomWas: 0
+  readonly property real posX: win.x + room
+  readonly property real posY: win.y + room
+  function moveTo(p) { win.x = p.x - room; win.y = p.y - room }
+  function refit() {                                    // the mascot or its size changed: same place, kept on screen
+    if (roomWas !== room) { win.x += roomWas - room; win.y += roomWas - room; roomWas = room }
+    if (!dragging) moveTo(clamp(posX, posY))
+  }
+  onRoomChanged: refit()
   // One screen's usable part (no menu bar or Dock), from the host: Screen's desktopAvailable* is all the
   // screens together, which put the mascot off to the side of a Mac with a second display.
   function usable(x, y) { var a = auren.screenArea(x, y); return Qt.rect(a.x, a.y, a.width, a.height) }
   readonly property rect desk: { auren.screens; return usable(win.x + win.width / 2, win.y + win.height / 2) }
   function clamp(x, y) {                                // kept on the screen its middle is on (or the nearest)
-    var d = usable(x + win.width / 2, y + win.height / 2)
-    return Qt.point(Math.max(d.x, Math.min(d.x + d.width - win.width, x)),
-                    Math.max(d.y, Math.min(d.y + d.height - win.height, y)))
+    var w = mascot.implicitWidth, h = mascot.implicitHeight, d = usable(x + w / 2, y + h / 2)
+    return Qt.point(Math.max(d.x, Math.min(d.x + d.width - w, x)), Math.max(d.y, Math.min(d.y + d.height - h, y)))
   }
   function home() {
     var p = auren.place
     if (isFinite(p.x) && isFinite(p.y) && !(p.x === -1 && p.y === -1)) return clamp(p.x, p.y)   // a screen left of the main one is at x < 0
     var d = usable(1, 1)                                  // the main screen (its top left is 0, 0)
-    return clamp(d.x + d.width - win.width - 40, d.y + d.height - win.height - 40)
+    return clamp(d.x + d.width - mascot.implicitWidth - 40, d.y + d.height - mascot.implicitHeight - 40)
   }
   Connections {                                         // a display was unplugged or moved: come back on screen
     target: auren
-    function onScreensChanged() { if (!root.dragging) { var p = root.clamp(win.x, win.y); win.x = p.x; win.y = p.y } }
-    function onPlaceReset() { Qt.callLater(() => { var p = root.home(); win.x = p.x; win.y = p.y }) }   // after the size
+    function onScreensChanged() { if (!root.dragging) root.moveTo(root.clamp(root.posX, root.posY)) }
+    function onPlaceReset() { Qt.callLater(() => root.moveTo(root.home())) }   // after the size
   }
-  function save() { auren.savePlace(win.x, win.y, root.size, auren.place.hidden === true) }
+  function save() { auren.savePlace(posX, posY, root.size, auren.place.hidden === true) }
 
   Window {
     id: win
@@ -126,13 +144,13 @@ Item {
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
            | Qt.NoDropShadowWindowHint
     color: "transparent"
-    width: root.mascot.implicitWidth
-    height: root.mascot.implicitHeight
+    width: root.mascot.implicitWidth + 2 * root.room
+    height: root.mascot.implicitHeight + 2 * root.room
     visible: auren.place.hidden !== true
-    Component.onCompleted: { var p = root.home(); x = p.x; y = p.y; auren.pin(win) }
+    Component.onCompleted: { root.roomWas = root.room; root.moveTo(root.home()); auren.pin(win) }
     onVisibleChanged: if (visible) auren.pin(win)
-    onWidthChanged: if (!root.dragging) { var p = root.clamp(x, y); x = p.x; y = p.y }
-    onHeightChanged: if (!root.dragging) { var p = root.clamp(x, y); x = p.x; y = p.y }
+    onWidthChanged: root.refit()
+    onHeightChanged: root.refit()
 
     Item {
       id: holder
@@ -143,14 +161,16 @@ Item {
 
       Loader {
         id: mascotLoader
-        sourceComponent: root.kind === "veyra" ? veyraComponent : aurenComponent
+        x: root.room
+        y: root.room
+        sourceComponent: root.kind === "veyra" ? veyraComponent : root.kind === "neri" ? neriComponent : aurenComponent
         onLoaded: root.bindMascot(item)
       }
 
       MouseArea {
         id: area
-        x: root.mascot.hitbox.x + root.mascot.padX * root.mascot.u
-        y: root.mascot.hitbox.y + root.mascot.padTop * root.mascot.u
+        x: root.room + root.mascot.hitbox.x + root.mascot.padX * root.mascot.u
+        y: root.room + root.mascot.hitbox.y + root.mascot.padTop * root.mascot.u
         width: root.mascot.hitbox.width
         height: root.mascot.hitbox.height
         hoverEnabled: true
@@ -158,11 +178,13 @@ Item {
         cursorShape: root.dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
         property point pressAt: Qt.point(0, 0)
         property point startAt: Qt.point(0, 0)
+        property point grabAt: Qt.point(0, 0)        // where on the mascot it is held
         onEntered: root.hovered = true
         onExited: root.hovered = false
         onPressed: (mouse) => {
           pressAt = mapToGlobal(mouse.x, mouse.y)
-          startAt = Qt.point(win.x, win.y)
+          startAt = Qt.point(root.posX, root.posY)
+          grabAt = Qt.point(area.x - root.room + mouse.x, area.y - root.room + mouse.y)
         }
         onPositionChanged: (mouse) => {
           if (!(mouse.buttons & Qt.LeftButton)) return
@@ -170,9 +192,7 @@ Item {
           var dx = g.x - pressAt.x, dy = g.y - pressAt.y
           if (!root.dragging && dx * dx + dy * dy <= 36) return
           root.dragging = true
-          var p = root.clamp(startAt.x + dx, startAt.y + dy)
-          win.x = p.x
-          win.y = p.y
+          root.moveTo(root.clamp(startAt.x + dx, startAt.y + dy))
         }
         onReleased: (mouse) => {
           if (root.dragging) { root.dragging = false; root.save(); return }
@@ -183,7 +203,7 @@ Item {
         onWheel: (wheel) => {
           if (wheel.angleDelta.y === 0) return
           var f = wheel.angleDelta.y > 0 ? 1.1 : 1 / 1.1
-          auren.savePlace(win.x, win.y, Math.max(0.6, Math.min(2.2, root.size * f)), false)
+          auren.savePlace(root.posX, root.posY, Math.max(0.6, Math.min(2.2, root.size * f)), false)
         }
       }
     }
@@ -260,12 +280,12 @@ Item {
     onVisibleChanged: if (visible) auren.pin(bubbleWin)
     onFlagsChanged: if (visible) Qt.callLater(() => auren.pin(bubbleWin))   // new flags reset the window's level
 
-    readonly property real mascotCenter: win.x + root.mascot.implicitWidth / 2
+    readonly property real mascotCenter: root.posX + root.mascot.implicitWidth / 2
     readonly property real tall: card.height + tail.height
     // Set after the layout pass, not bound: on macOS reading the bubble's height mid-layout fed back into
     // itself (a binding loop in the mascot log, even with a delayed Binding)
     property bool above: false
-    function placeAbove() { above = win.y + root.mascot.bubbleAnchorY - tall > root.desk.y }
+    function placeAbove() { above = root.posY + root.mascot.bubbleAnchorY - tall > root.desk.y }
     onTallChanged: Qt.callLater(placeAbove)
     Connections { target: win; function onYChanged() { Qt.callLater(bubbleWin.placeAbove) } }
     Connections { target: root.mascot; ignoreUnknownSignals: true; function onBubbleAnchorYChanged() { Qt.callLater(bubbleWin.placeAbove) } }
@@ -277,7 +297,7 @@ Item {
     Component.onCompleted: Qt.callLater(placeAbove)
     readonly property QtObject margins: QtObject { readonly property real left: bubbleWin.x }
     x: Math.max(root.desk.x + 6, Math.min(root.desk.x + root.desk.width - width - 6, mascotCenter - width / 2))
-    y: above ? win.y + root.mascot.bubbleAnchorY - tall : win.y + root.mascot.implicitHeight - root.mascot.u
+    y: above ? root.posY + root.mascot.bubbleAnchorY - tall : root.posY + root.mascot.implicitHeight - root.mascot.u
     width: card.width
     height: tall
 

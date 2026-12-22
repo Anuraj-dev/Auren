@@ -1,7 +1,7 @@
 # Mascot
 
 A small character floats over the desktop and shows what Auren is doing: **Auren** (a hover-bot, the
-default) or **Veyra** (a fox spirit). Pick one on the bar panel's
+default), **Veyra** (a fox spirit) or **Neri** (a jellyfish spirit). Pick one on the bar panel's
 Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 
 | | |
@@ -10,29 +10,30 @@ Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 | Runs as | `auren-mascot.service`, a systemd user service: `qs -n -p ~/.local/share/auren/mascot` |
 | Reads | `$XDG_RUNTIME_DIR/auren/state.json` (state, live transcript, activity, caption, yes/no question), `$XDG_RUNTIME_DIR/auren/level` (mic or voice loudness, ~20/s) |
 | Remembers | `~/.local/state/auren/mascot.json` (place, size, hidden) |
-| Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren, `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel) |
+| Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel) |
 
 ## The characters
 
-![Auren and Veyra in each mood](images/mascots.png)
+![Auren, Veyra and Neri in each mood](images/mascots.png)
 
-| | Auren | Veyra |
-|---|---|---|
-| Is | a cobalt hover-bot: dark glass visor with gold LED eyes, antenna, floating hands, thruster glow | a lavender fox spirit: big ears, glossy eyes with lashes, a gold star on her forehead, a fluffy tail |
-| Listening | radio rings from the antenna, a hand cupped at his ear | ears perk and twitch with your voice, the star glows, rings |
-| Thinking | hand on his chin, two sparks orbit the antenna | looks up, tail curls, sparkles twinkle |
-| Working | types on a hologram keyboard; eyes narrow to a scan | paws tapping, tail wagging fast |
-| Using the mouse | holds the pointer in his right hand | a clicking cursor by her side |
-| Speaking | the mouth is a little equalizer | mouth opens with the voice, little hops |
-| Yes/no | head tilt, scratching his head, "?" | head tilt, one ear folded, "?" |
-| Error | red visor, X eyes, sparks | ears flat, X eyes |
-| Asleep | sinks to the ground, thruster off, dim eyes | ears droop, eyes ‿ ‿, tail wrapped down |
-| Voice (if "voice follows mascot") | Trevor | Juniper |
-| Colour (bar icon, panel accents) | gold `#F5B83D` (body cobalt) | lavender `#A08BF7` |
+| | Auren | Veyra | Neri |
+|---|---|---|---|
+| Is | a cobalt hover-bot: dark glass visor with gold LED eyes, antenna, floating hands, thruster glow | a lavender fox spirit: big ears, glossy eyes with lashes, a gold star on her forehead, a fluffy tail | a deep-sea jellyfish: a glass bell with a gold light inside, a small face under it, five gold-tipped tentacles, two of them her hands |
+| Listening | radio rings from the antenna, a hand cupped at his ear | ears perk and twitch with your voice, the star glows, rings | lifts the bell off one ear, cups a hand there and nods along; sound waves arrive |
+| Thinking | hand on his chin, two sparks orbit the antenna | looks up, tail curls, sparkles twinkle | arms folded, taps her chin, looks up; lights circle her |
+| Working | types on a hologram keyboard; eyes narrow to a scan | paws tapping, tail wagging fast | types line after line on a keyboard of light: keys give and glow, the odd typo gets taken back, Enter gets a big swing |
+| Using the mouse | holds the pointer in his right hand | a clicking cursor by her side | drags a pointer around and clicks |
+| Speaking | the mouth is a little equalizer | mouth opens with the voice, little hops | mouth opens with the voice; a new hand gesture on each loud beat, or about every second |
+| Yes/no | head tilt, scratching his head, "?" | head tilt, one ear folded, "?" | weighs two lights in her hands, "?" |
+| Error | red visor, X eyes, sparks | ears flat, X eyes | the bell low, wringing her hands, a peek up |
+| Asleep | sinks to the ground, thruster off, dim eyes | ears droop, eyes ‿ ‿, tail wrapped down | settled under her bell, tentacles curled, eyes shut |
+| Dragged | moves with the pointer | moves with the pointer | the jelly stretches from where you hold her, by the bell or by a tentacle, and the rest streams behind; let go and she wobbles back |
+| Voice (if "voice follows mascot") | Trevor | Juniper | Everly |
+| Colour (bar icon, panel accents) | gold `#F5B83D` (body cobalt) | lavender `#A08BF7` | periwinkle `#8C86E8` |
 
 ## What it shows
 
-Both characters show every state (their poses are in the table above); the bubble is the same.
+Every character shows every state (their poses are in the table above); the bubble is the same.
 
 | Auren is | Mascot | Bubble |
 |---|---|---|
@@ -85,6 +86,11 @@ systemctl --user restart auren-mascot
   so moods blend instead of jumping. The clock runs every frame only while Auren is doing something.
   Idle breathing is stepped at 10 fps, and the clock stops once the mascot has faded. All of this is in
   `mascots/common/MascotBase.qml`; each character only adds its pose and drawing.
+- **Neri** is a puppet of painted parts (`mascots/neri/art/`) instead of drawn shapes. Small vertex shaders
+  bend the bell and the tentacles, a fragment shader draws her face, and springs carry each part to its pose,
+  so everything has weight. The shaders are kept compiled (`.qsb`), so nothing extra is needed to run her;
+  after changing one, run `mascots/neri/build-shaders.sh` (needs `qt6-shadertools`). Qt's software renderer
+  doesn't draw shaders: she is invisible with `QT_QUICK_BACKEND=software` or `QT_QPA_PLATFORM=offscreen`.
 - **Fading** draws the mascot as one picture (`layer.enabled` while its opacity is below 1). Without it,
   Qt fades each part on its own and overlapping parts (Veyra's ears and tail, Auren's hands) show
   through the body.
@@ -115,6 +121,10 @@ systemctl --user restart auren-mascot
   ~25 MB. Moving it into the Omarchy shell process as a plugin would save the ~78 MB; that's
   worth doing with the bar plugin if memory gets tight.
 
+- **Neri** (2026-12-22, 60 Hz, `sleepAnimation` on, both measured on the same PC): ~13% of a core idle or
+  faded and ~15% typing, where Auren takes ~10% and ~10%; ~14 MB more memory than Auren idle and ~20 MB
+  more typing.
+
 ## Gotchas
 
 - The former drag implementation changed the layer surface between mascot-sized and screen-sized
@@ -143,7 +153,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software /usr/lib/qt6/bin/qmltestrunn
 For compositor checks, use an isolated copy of `mascot/` with temporary XDG config/state folders,
 stub the talk action, and send real relative motion from a virtual mouse. Wait until Qt has received
 the button press before sending motion; the input stack can delay a synthetic press. Check dragging
-on an empty workspace, over a test app and outside its bounds, with both mascots and sizes 0.6, 1 and
+on an empty workspace, over a test app and outside its bounds, with every mascot and sizes 0.6, 1 and
 2.2. Check that background clicks pass through before and after dragging, hiding/resize cancels a grab,
 and a restart restores the dropped position. Restore the workspace and cursor when finished.
 
@@ -152,17 +162,25 @@ and a restart restores the dropped position. Restore the workspace and cursor wh
 A mascot is a folder under `mascot/mascots/<name>/` with `<Name>.qml`, whose root is a `MascotBase`
 (`mascots/common/`). The base holds the contract with `shell.qml` and the bar panel:
 - **in:** u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off;
+  and, for one that reacts to being pulled around, dragging, placeX/Y (where it is on screen) and grabX/Y
+  (where it is held), all in units;
 - **out:** implicitWidth/Height, padX/padTop (where its stage starts), hitbox (an Item on the stage, the
-  input mask), bubbleAnchorY, accent;
+  input mask), bubbleAnchorY, accent, reach (how far it draws past its own size when pulled: on macOS its
+  window leaves that room);
 - **functions:** `poke()`, `cheer()`;
 - **for drawing:** the clock `t`, `osc(hz, phase)`, `pulse()`, `mix()`, mood weights (`wListen`, `wSway`,
   `wWork`, `wSpeak`, `wAsk`, `wSleep`, `wError`…), `lv` (smoothed loudness), `hopA`/`squashA`,
   `happy`, `blink`, `lookX/Y`, `eyeShape`, `breath`. Shared pieces: `Zzz`, `Pointer`, `Sparkle`.
 
-Then add it to `kind` and the components in `shell.qml`, `mascots` in the bar panel, and pixels in
-`omarchy-plugin/MiniMascot.qml`.
+Then add it to:
+- `kind` and the components in `shell.qml` (Omarchy) and `mac.qml` (macOS), and `kinds` in `gallery.qml`;
+- the pickers: `mascots` in the bar panel (`omarchy-plugin/Panel.qml`) and in `mac-window.qml` (with its face,
+  hero and card), and `MASCOTS` in `src/auren/mac/settings_window.py` (its voice and hello, and the menu bar's list);
+- pixels in `omarchy-plugin/MiniMascot.qml`.
 
-To see every mascot in every mood (it's how Veyra and Auren were drawn and checked):
+`tests/test_mascots.py` fails if one of these is missing or they disagree on a voice.
+
+To see every mascot in every mood:
 
 ```bash
 qs -p mascot/gallery.qml                                    # on screen; right-click one to poke it

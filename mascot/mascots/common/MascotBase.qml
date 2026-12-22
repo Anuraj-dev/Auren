@@ -2,12 +2,14 @@ import QtQuick
 
 // What every mascot shares: the contract with shell.qml and the bar plugin, the clock, mood weights,
 // one-off moves (poke, cheer), blinking, glancing and where the eyes look. A mascot is a
-// MascotBase plus its own drawing (see auren/, veyra/).
+// MascotBase plus its own drawing (see auren/, veyra/, neri/).
 //
 // The contract (shell.qml and the bar plugin rely on it):
-//   in:  u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off
+//   in:  u, mood, level, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off,
+//        dragging, placeX/Y, grabX/Y (optional: for a mascot that reacts to being pulled around)
 //   out: implicitWidth/Height, padX/padTop (where the stage starts), hitbox (an Item placed in stage
-//        coordinates, for the input mask), bubbleAnchorY, accent (the mascot's colour)
+//        coordinates, for the input mask), bubbleAnchorY, accent (the mascot's colour),
+//        reach (how far it draws beyond its own size when it's pulled around)
 //   fn:  poke(), cheer()
 //
 // Every pose is a sum of oscillators (driven by one clock, t) times mood weights that fade in and
@@ -28,12 +30,18 @@ Item {
   property real pointerX: 0.5       // the pointer relative to the body: 0..1 over it, beyond when outside
   property real pointerY: 0.5
   property bool off: false
+  property bool dragging: false
+  property real placeX: 0           // where it is on the screen, in units
+  property real placeY: 0
+  property real grabX: 0            // where the pointer holds it, in stage units
+  property real grabY: 0
 
   // set by each mascot
   property real padX: 4             // the stage (the character's own grid) starts at (padX, padTop) units
   property real padTop: 6
   property Item hitbox: null
   property real bubbleAnchorY: 0
+  property real reach: 0            // units it can stretch past implicitWidth/Height: the Mac's window leaves that room
   property color accent: "#D77757"
   property bool extraLively: false  // a mascot's own one-off animation is running: keep the clock smooth
 

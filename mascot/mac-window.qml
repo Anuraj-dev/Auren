@@ -6,7 +6,7 @@
 //
 //   Home        the live mascot (click it to talk), what Auren is doing, Setup needs you, Yes/No when it
 //               asks, quick switches (Auren, spoken replies, auto-send, the mascot), the last exchange
-//   Mascot      Auren or Veyra; speech bubble, sleep animation, voice follows mascot, fade, size, reset
+//   Mascot      Auren, Veyra or Neri; speech bubble, sleep animation, voice follows mascot, fade, size, reset
 //   Voice       spoken replies, the voice, speed, volume, pause, test; auto-send and its delay
 //   Brain       auto / Claude / Codex, Claude's or Codex's effort, how much it asks first, today's numbers
 //   Vocabulary  words Auren should listen for
@@ -38,6 +38,7 @@ import QtQuick.Window
 import "mac"
 import "mascots/auren"
 import "mascots/veyra"
+import "mascots/neri"
 
 Window {
   id: w
@@ -87,10 +88,12 @@ Window {
   ]
   readonly property var mascots: [
     { kind: "auren", name: "Auren", tip: "hover-bot", voice: "Trevor" },
-    { kind: "veyra", name: "Veyra", tip: "fox spirit", voice: "Juniper" }
+    { kind: "veyra", name: "Veyra", tip: "fox spirit", voice: "Juniper" },
+    { kind: "neri", name: "Neri", tip: "jellyfish", voice: "Everly" }
   ]
-  readonly property string kind: prefs.mascot === "veyra" ? "veyra" : "auren"
-  readonly property string mascotName: kind === "veyra" ? "Veyra" : "Auren"
+  readonly property var mascot: mascots.find((m) => m.kind === prefs.mascot) || mascots[0]
+  readonly property string kind: mascot.kind
+  readonly property string mascotName: mascot.name
   // Phonon's voices Auren offers, the default first (VOICES in src/auren/voice.py)
   readonly property var voices: [
     { value: "Everly", label: "Everly" }, { value: "Juniper", label: "Juniper" },
@@ -168,10 +171,11 @@ Window {
           Loader {
             anchors.centerIn: parent; anchors.verticalCenterOffset: -2
             active: w.visible
-            sourceComponent: w.kind === "veyra" ? veyraFace : aurenFace
+            sourceComponent: w.kind === "veyra" ? veyraFace : w.kind === "neri" ? neriFace : aurenFace
           }
           Component { id: aurenFace; Auren { u: 1.6; mood: w.mood === "off" ? "idle" : w.mood; off: w.mood === "off"; sleepAnimation: false } }
           Component { id: veyraFace; Veyra { u: 1.6; mood: w.mood === "off" ? "idle" : w.mood; off: w.mood === "off"; sleepAnimation: false } }
+          Component { id: neriFace; Neri { u: 1.8; mood: w.mood === "off" ? "idle" : w.mood; off: w.mood === "off"; sleepAnimation: false } }
         }
         Column {
           anchors.left: face.right; anchors.leftMargin: 10; anchors.right: parent.right
@@ -253,12 +257,15 @@ Window {
                   id: heroLoader
                   anchors.centerIn: parent; anchors.verticalCenterOffset: -4
                   active: w.visible && settings.page === "home"
-                  sourceComponent: w.kind === "veyra" ? veyraHero : aurenHero
+                  sourceComponent: w.kind === "veyra" ? veyraHero : w.kind === "neri" ? neriHero : aurenHero
                 }
                 Component { id: aurenHero; Auren { u: 3.2; mood: w.mood === "off" ? "idle" : w.mood; off: w.mood === "off"
                                                    awaiting: w.awaiting; hovered: heroMouse.containsMouse; level: auren.level
                                                    sleepAnimation: w.prefs.sleepAnimation !== false } }
                 Component { id: veyraHero; Veyra { u: 3.2; mood: w.mood === "off" ? "idle" : w.mood; off: w.mood === "off"
+                                                   awaiting: w.awaiting; hovered: heroMouse.containsMouse; level: auren.level
+                                                   sleepAnimation: w.prefs.sleepAnimation !== false } }
+                Component { id: neriHero; Neri { u: 3.8; mood: w.mood === "off" ? "idle" : w.mood; off: w.mood === "off"
                                                    awaiting: w.awaiting; hovered: heroMouse.containsMouse; level: auren.level
                                                    sleepAnimation: w.prefs.sleepAnimation !== false } }
                 MouseArea {
@@ -383,7 +390,7 @@ Window {
                 id: card
                 required property var modelData
                 readonly property bool chosen: w.kind === modelData.kind
-                width: (cards.width - cards.spacing) / 2
+                width: (cards.width - cards.spacing * (w.mascots.length - 1)) / w.mascots.length
                 height: 156
                 radius: 10
                 color: Theme.card
@@ -396,10 +403,11 @@ Window {
                     id: cardLoader
                     anchors.centerIn: parent; anchors.verticalCenterOffset: 4
                     active: w.visible && settings.page === "mascot"
-                    sourceComponent: card.modelData.kind === "veyra" ? veyraCard : aurenCard
+                    sourceComponent: card.modelData.kind === "veyra" ? veyraCard : card.modelData.kind === "neri" ? neriCard : aurenCard
                   }
                   Component { id: aurenCard; Auren { u: 3.6; sleepAnimation: false; hovered: cardMouse.containsMouse } }
                   Component { id: veyraCard; Veyra { u: 3.6; sleepAnimation: false; hovered: cardMouse.containsMouse } }
+                  Component { id: neriCard; Neri { u: 3.6; sleepAnimation: false; hovered: cardMouse.containsMouse } }
                 }
                 Column {
                   anchors.top: stage.bottom; anchors.horizontalCenter: parent.horizontalCenter
@@ -434,7 +442,7 @@ Window {
             SettingRow {
               last: true
               title: "Voice follows mascot"
-              detail: "Picking Auren picks Trevor's voice, Veyra Juniper's"
+              detail: "Picking Auren picks Trevor's voice, Veyra Juniper's, Neri Everly's"
               Toggle { checked: w.prefs.matchVoice !== false; onToggled: settings.setPref("matchVoice", !checked) }
             }
           }

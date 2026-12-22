@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Neri, a third mascot:** a deep-sea jellyfish with a gold light in her bell and five tentacles, two of which
+  are her hands. She types, clicks, cups an ear, talks with her hands and falls asleep under her bell. Drag her
+  and she stretches from where you hold her, then wobbles back. Pick her on the panel's Mascot page (or in
+  Settings on the Mac); with "Voice follows mascot" on, she speaks with Everly.
+
 ## 0.1.15
 
 ### Added

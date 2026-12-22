@@ -4,7 +4,7 @@ import "../../mascot/mascots/common"
 
 // The pointer can be anywhere relative to the body: the bar panel measures it from its card, and the
 // desktop mascot follows it across the screen. The eyes must stay on the face and point towards it.
-// Both mascots take lookX/lookY from MascotBase.
+// Every mascot takes lookX/lookY from MascotBase.
 Item {
   width: 400; height: 400
 

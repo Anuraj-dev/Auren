@@ -12,7 +12,7 @@
 //   scroll          make it bigger or smaller
 //
 // Faded when idle, asleep after a while. Which character shows is `mascot` in ~/.config/auren/mascot.json:
-// auren or veyra (folders under mascots/, all built on mascots/common/MascotBase.qml); it switches live.
+// auren, veyra or neri (folders under mascots/, all built on mascots/common/MascotBase.qml); it switches live.
 // Remote control for the bar plugin:
 //   qs -p ~/.local/share/auren/mascot ipc call mascot toggle|show|hide|poke|reset|size <0.6..2.2>
 import QtQuick
@@ -20,6 +20,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import "mascots/veyra"
+import "mascots/neri"
 import "mascots/auren"
 
 ShellRoot {
@@ -47,7 +48,7 @@ ShellRoot {
       property int sleepAfter: 240        // seconds of quiet before falling asleep
       property bool bubble: true          // speech bubble with transcript and captions
       property bool sleepAnimation: true  // keep breathing (and drifting z's) when faded or asleep; false saves CPU
-      property string mascot: "auren"     // auren or veyra
+      property string mascot: "auren"     // auren, veyra or neri
     }
   }
 
@@ -190,13 +191,14 @@ ShellRoot {
   onKindChanged: Qt.callLater(root.geometryChanged)
 
   // ---- the character -------------------------------------------------------------------------
-  readonly property string kind: ["auren", "veyra"].indexOf(prefs.mascot) >= 0 ? prefs.mascot : "auren"
+  readonly property string kind: ["auren", "veyra", "neri"].indexOf(prefs.mascot) >= 0 ? prefs.mascot : "auren"
   readonly property Item mascot: mascotLoader.item || placeholder
   Item { id: placeholder; property real u: 6; property real padX: 4; property real padTop: 6; implicitWidth: 144; implicitHeight: 108
          property Item hitbox: placeholder; property real bubbleAnchorY: 0; property string mood: "idle"
          function poke() {} }
   Component { id: veyraComponent; Veyra {} }
   Component { id: aurenComponent; Auren {} }
+  Component { id: neriComponent; Neri {} }
   function bindMascot(m) {
     m.u = Qt.binding(() => root.u)
     m.mood = Qt.binding(() => root.mood === "off" ? "idle" : root.mood)
@@ -211,6 +213,11 @@ ShellRoot {
     m.watching = Qt.binding(() => root.cursorMoving)
     m.pointerX = Qt.binding(() => (root.hovered ? area.mouseX : root.cursorX - root.posX - area.x) / area.width)
     m.pointerY = Qt.binding(() => (root.hovered ? area.mouseY : root.cursorY - root.posY - area.y) / area.height)
+    m.placeX = Qt.binding(() => root.posX / root.u)
+    m.placeY = Qt.binding(() => root.posY / root.u)
+    m.grabX = Qt.binding(() => area.grabOffset.x / root.u - m.padX)
+    m.grabY = Qt.binding(() => area.grabOffset.y / root.u - m.padTop)
+    m.dragging = Qt.binding(() => root.dragging)
     Qt.callLater(root.restorePosition)
     Qt.callLater(root.geometryChanged)
   }
@@ -254,7 +261,7 @@ ShellRoot {
 
       Loader {
         id: mascotLoader
-        sourceComponent: root.kind === "veyra" ? veyraComponent : aurenComponent
+        sourceComponent: root.kind === "veyra" ? veyraComponent : root.kind === "neri" ? neriComponent : aurenComponent
         onLoaded: root.bindMascot(item)
       }
 

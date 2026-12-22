@@ -113,7 +113,7 @@ Restart Auren and Quit Auren.
 | Page | |
 |---|---|
 | Home | The mascot (click it to talk), what Auren is doing, a Yes/No when it asks, what setup still needs, quick switches, the last exchange |
-| Mascot | Auren or Veyra (each with its own voice, if you want), the speech bubble, the sleep animation, showing it, how faded it gets, its size and place |
+| Mascot | Auren, Veyra or Neri (each with its own voice, if you want), the speech bubble, the sleep animation, showing it, how faded it gets, its size and place |
 | Voice | Spoken replies, the voice, speed, volume, the pause between sentences, a test; Send when I stop talking and after how long |
 | Brain | Who answers (Auto, Claude, Codex), how hard it thinks, how much Auren asks before risky actions, today's numbers |
 | Vocabulary | Names and words Auren should listen for |

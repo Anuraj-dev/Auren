@@ -12,7 +12,7 @@ Auren targets voice-driven tasks on an Omarchy desktop. The first release is v0.
 - Desktop, browser, screen, shell, herdr-agent, and Excalidraw tools.
 - Approval levels, bound confirmations, batch answers, cancellation, and the full-access send judge.
 - Press-to-start and press-to-send controls, fresh conversations, and typed terminal conversations.
-- Auren and Veyra mascots and a seven-page Omarchy bar panel.
+- Auren, Veyra and Neri mascots and a seven-page Omarchy bar panel.
 - XDG settings, detection of optional integrations, diagnostics, and portable installation.
 - Published-release updates, service state preservation, and installation rollback.
 - An Arch package (`yay -S auren`) with `auren setup` and `auren setup --remove`.

@@ -9,8 +9,8 @@ speaks with the same model, so the PC and the phone sound alike.
 The voices are four from Phonon's catalog, chosen for warmth: Everly (US female, the default),
 Juniper (US female), Hugh (UK male) and Trevor (US male). They are one list, `VOICES` in
 `src/auren/voice.py` (and `voiceChoices` in the bar plugin), so swapping one is a one-line change.
-Choosing a mascot can select its voice: Auren speaks with Trevor, Veyra with Juniper. The defaults
-are Everly, speed 1.0, and English.
+Choosing a mascot can select its voice: Auren speaks with Trevor, Veyra with Juniper, Neri
+with Everly. The defaults are Everly, speed 1.0, and English.
 
 ## History
 

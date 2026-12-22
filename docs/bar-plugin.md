@@ -7,10 +7,11 @@ The installer enables it with `omarchy plugin enable kvm404.auren`.
 
 ## Bar icon
 
-The chosen mascot in pixels (Auren 16x12, Veyra 16x11, one pixel per unit):
+The chosen mascot in pixels (Auren and Neri 16x12, Veyra 16x11, one pixel per unit):
 - **idle:** bar colour;
 - **active** (listening, thinking, working, speaking, waiting for a yes/no): the mascot's colour, bobbing
-  (Auren's eyes and antenna light up gold, his thruster cyan); Auren's hand up while listening;
+  (Auren's eyes and antenna light up gold, his thruster cyan; Neri's face
+  pink and the tips of her tentacles gold); Auren's and Neri's hand up while listening;
 - **error:** amber, not bobbing;
 - **off:** dim, eyes shut.
 
@@ -35,7 +36,7 @@ panel. It remembers the last page while the shell runs.
 | Page | What | How |
 |---|---|---|
 | **Home** | the live mascot (**click it to talk**, again to send; while it thinks, works or speaks, stop it; right-click to poke; starts Auren when it's off); quick switches: On, Voice, Mascot, Fresh, Stop; **Yes / No** and the question(s) while it waits for an answer; the last exchange; for people on Open Browser Use (x86_64 Linux), a card that switches to Auren's own extension, until it's done or Not now (`offerSwitch` in `panel.json`) | `auren browser switch --json`, `auren-ctl talk/voice/forget/cancel/yes/no`, `systemctl --user start/stop auren auren-mascot`, `~/.local/state/auren/history.jsonl` |
-| **Mascot** | Auren or Veyra as live previews (click to choose; it says hello in its voice); speech bubble; sleep animation (~6% CPU); voice follows mascot; how faded it gets when idle; size; reset place; poke | writes `mascot`, `bubble`, `sleepAnimation`, `matchVoice`, `idleOpacity` in `~/.config/auren/mascot.json` (the mascot reloads it); size, reset and poke through the mascot's IPC |
+| **Mascot** | Auren, Veyra or Neri as live previews (click to choose; it says hello in its voice); speech bubble; sleep animation (~6% CPU); voice follows mascot; how faded it gets when idle; size; reset place; poke | writes `mascot`, `bubble`, `sleepAnimation`, `matchVoice`, `idleOpacity` in `~/.config/auren/mascot.json` (the mascot reloads it); size, reset and poke through the mascot's IPC |
 | **Voice** | voice replies on/off in English; voice Everly (the default), Juniper, Hugh, Trevor (`voiceChoices`, the same list as `voice.VOICES`; a click plays a sample); speed 0.8–1.25×; volume; pause between sentences; Test; Defaults; **Listening**: Auto-send on/off and, when on, Send after 2 / 3 / 5 / 8 s | `auren-ctl voice`, `voice-name`, `tts …`, `say` (the Test sentence is always English), `autosend` |
 | **Brain** | who answers: Auto (Claude, Codex on a limit) / Claude only / Codex only, and which is answering now; the effort of whoever answers now: Claude's (Low, Medium, High, XHigh, Max; changing it starts a fresh conversation), or Codex's when Codex answers, in Codex-only mode or after Claude's limit (Minimal, Low, Medium, High, XHigh; from the next request); **Risky actions**: Ask first / Once per task / Don't ask ([safety.md](safety.md#approval-levels)); today's requests, average time to answer, how many Codex answered | `auren-ctl brain`, `auren-ctl effort`, `auren-ctl codex-effort`, `auren-ctl safety`, history log |
 | **Vocabulary** | your own words for speech recognition: type one and press Enter (or Add); words show as chips, click one (or Enter on it) to remove it; the built-in words are listed below. A word the built-in list or yours already has is refused with a message, and so is one past the limit (100 less the built-in words; the heading shows "N of M"). New words are used from the next time you talk, no restart | `auren vocab list\|add\|remove --json`, `~/.config/auren/vocab.txt` |
@@ -52,8 +53,8 @@ The daemon keeps voice, brain and the voice tuning in `~/.config/auren/config.to
 `state.json` (`voice`, `voiceName`, `mode`, `tts`), so the panel, the mascot and restarts all agree.
 A slider shows its new value as soon as it's released; the daemon's next state confirms it.
 
-**Voice follows mascot** (on by default): picking Auren switches to Trevor, Veyra to Juniper, and the
-mascot says hello in it. Only when Auren is idle with voice replies on. Choosing a voice by hand still
+**Voice follows mascot** (on by default): picking Auren switches to Trevor, Veyra to Juniper, Neri to Everly,
+and the mascot says hello in it. Only when Auren is idle with voice replies on. Choosing a voice by hand still
 works; it stays until the next mascot change.
 
 From a script or key binding: `omarchy-shell kvm404.auren toggle` (or `open`, `close`).
@@ -64,7 +65,8 @@ From a script or key binding: `omarchy-shell kvm404.auren toggle` (or `open`, `c
   separate, off-screen Quickshell (Omarchy's UI parts, sample data, temp folders), so it touches neither
   the running bar nor Auren. The pictures on this page come from it. Omarchy's `Color` singleton doesn't load
   there, so text drawn in the theme's accent (the VPN and vocabulary warnings) comes out black in the
-  pictures only.
+  pictures only. Neri is made of shaders, which the off-screen drawing leaves out: `PANEL_GPU=1` draws in a
+  window on your screen instead, and `PANEL_MASCOT=neri` picks her.
 - **Code changes need `omarchy restart shell`.** The plugin folder is a link into the repo, and the shell's
   change watcher doesn't see edits through it (`rescanPlugins` doesn't reload code either).
 - The plugin bar API has `run(command)` but no `shellQuote` (the bar README lists it). The plugin starts

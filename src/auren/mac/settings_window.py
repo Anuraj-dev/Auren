@@ -29,7 +29,8 @@ PANEL_PREFS = CONFIG_DIR / "panel.json"       # the panel's own settings, shared
 HISTORY = STATE_DIR / "history.jsonl"
 DAEMON_LOG = STATE_DIR / "daemon.log"
 # Each mascot's voice and hello, as the panel has them (picking a mascot picks its voice: matchVoice)
-MASCOTS = {"auren": ("Trevor", "Hey, I'm Auren."), "veyra": ("Juniper", "Hi, I'm Veyra.")}
+MASCOTS = {"auren": ("Trevor", "Hey, I'm Auren."), "veyra": ("Juniper", "Hi, I'm Veyra."),
+           "neri": ("Everly", "Hi, I'm Neri.")}
 BUSY = ("listening", "thinking", "working", "speaking")
 UPDATE_CHECK_EVERY = 6 * 3600                  # seconds, as the panel checks (and 3 minutes after the start)
 
