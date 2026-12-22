@@ -346,7 +346,8 @@ def phone_checks() -> list[Check]:
             out.append(Check(g, name, OK, ip))
             continue
         on = [phone.VPN_NAMES[v] for v, (other, _) in states.items() if other]
-        if on and "isn't installed" not in why:       # phones use the one that's on: nothing to fix
+        odd = any(w in why for w in ("same address", "outside", "interface"))      # set up wrong: say so
+        if on and not odd and "isn't installed" not in why:       # phones use the one that's on: nothing to fix
             out.append(Check(g, name, OK, f"off; phones use {' and '.join(on)}"))
             continue
         if "isn't installed" in why:

@@ -2420,8 +2420,8 @@ def test_unresolved_vpn_paths_are_never_reported_as_firewall_success(monkeypatch
     assert gaps["blocked"] == ["NetBird"] and gaps["unknown"] == ["NetBird"] and gaps["cmds"] == []
     check = doctor.firewall_check(8735, [], [{"via": "netbird", "iface": None, "net": None}])
     assert check.status == doctor.WARN and "couldn't check the firewall" in check.detail and "NetBird" in check.detail
-    fw = phone.firewall(8735, unresolved)
-    assert fw["cmds"] == [] and "Couldn't check the firewall" in fw["why"] and "NetBird" in fw["why"]
+    fw = phone.firewall(8735, unresolved)      # nothing known blocks phones: pairing isn't held up, it's only noted
+    assert "why" not in fw and "Couldn't check the firewall" in fw["unchecked"] and "NetBird" in fw["unchecked"]
 
 
 def test_mixed_blocked_and_unresolved_paths_reported_honestly(monkeypatch, tmp_path, capsys):
@@ -2446,9 +2446,11 @@ def test_mixed_blocked_and_unresolved_paths_reported_honestly(monkeypatch, tmp_p
                                              "-A ufw-user-input -s 192.168.1.0/24 -j ACCEPT\n")
         return ""
     monkeypatch.setattr(phone, "allow", ufw_adds_lan)
-    assert phone.main(["allow", "--json"]) == 1
-    err = json.loads(capsys.readouterr().out)["error"]
-    assert "Couldn't check the firewall" in err and "NetBird" in err and "still keeps" not in err
+    assert phone.main(["allow", "--json"]) == 0                 # the Wi-Fi is open now: the QR code can show
+    assert json.loads(capsys.readouterr().out) == {"ok": True}
+    assert phone.main(["allow"]) == 0
+    out = capsys.readouterr().out
+    assert "already lets phones in" in out and "Couldn't check the firewall" in out and "NetBird" in out
 
 
 def test_allow_keeps_full_mixed_diagnostic_with_deny_and_unchecked_vpn(monkeypatch, tmp_path, capsys):
@@ -2570,6 +2572,14 @@ def test_doctor_reports_netbird_and_hides_the_unneeded_install_hint(monkeypatch)
                                                                "netbird": "NetBird isn't installed"}))
     found = {c.name: c for c in doctor.phone_checks()}
     assert found["Tailscale"].status == doctor.WARN and "NetBird" not in found
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("100.92.1.2", "tailscale"), ("192.168.1.20", "lan")],
+                                                              {"netbird": "NetBird is off: netbird up"}))
+    found = {c.name: c for c in doctor.phone_checks()}
+    assert found["NetBird"].status == doctor.OK and found["NetBird"].detail == "off; phones use Tailscale"
+    monkeypatch.setattr(phone, "addresses", lambda lan=True: ([("100.92.1.2", "tailscale"), ("192.168.1.20", "lan")],
+                                                              {"netbird": "the same address as Tailscale"}))
+    found = {c.name: c for c in doctor.phone_checks()}
+    assert found["NetBird"].status == doctor.WARN and "same address" in found["NetBird"].detail
 
 
 def test_conn_reports_the_path_it_came_in_on():

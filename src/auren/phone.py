@@ -829,8 +829,10 @@ def lan_networks(ips: list[str]) -> list[str]:
 def firewall(port: int, bound: list[dict]) -> dict:
     """Does ufw keep phones out of the server at `bound` ([{"ip", "via"}]) on `port`? {} when it lets them in,
     when ufw isn't running, and on a Mac (its firewall asks by itself); {"unknown": why} when ufw is on but its
-    rules can't be read; else {"why", "cmds"}: what it blocks and the ufw commands that open just this port on
-    just those paths (auren phone allow runs them; none when only a deny rule blocks it)."""
+    rules can't be read; {"unchecked": why} when nothing known blocks them but a VPN's interface couldn't be
+    verified (pairing goes ahead: the other paths work); else {"why", "cmds"}: what it blocks and the ufw commands
+    that open just this port on just those paths (auren phone allow runs them; none when only a deny rule blocks
+    it)."""
     if sys.platform == "darwin":
         return {}
     from .doctor import ufw_gaps
@@ -844,12 +846,15 @@ def firewall(port: int, bound: list[dict]) -> dict:
         return {}
     unknown = gaps.get("unknown") or []
     known = [p for p in gaps["blocked"] if p not in unknown]
+    note = (f"Couldn't check the firewall (ufw) for {' and '.join(unknown)}: its local interface couldn't be"
+            " verified.") if unknown else ""
+    if not known and not gaps["denied"]:
+        return {"unchecked": note}
     texts = {"Wi-Fi/LAN": "on this Wi-Fi", "Tailscale": "over Tailscale", "NetBird": "over NetBird"}
     parts = [f"The firewall (ufw) keeps phones out {' or '.join(texts.get(p, f'over {p}') for p in known)}."] \
         if known else []
-    if unknown:
-        parts.append(f"Couldn't check the firewall (ufw) for {' and '.join(unknown)}: its local interface"
-                     " couldn't be verified.")
+    if note:
+        parts.append(note)
     why = " ".join(parts)
     if gaps["denied"]:
         why += " A ufw deny rule blocks Auren's port: sudo ufw status numbered shows it, to delete."
@@ -904,8 +909,8 @@ def _allow(as_json: bool) -> int:
     fw = firewall(port, bound)
     if "unknown" in fw:
         return done(fw["unknown"], False)
-    if not fw:
-        return done("The firewall already lets phones in.", True)
+    if not fw.get("why"):
+        return done(" ".join(filter(None, ["The firewall already lets phones in.", fw.get("unchecked")])), True)
     if not fw["cmds"]:
         return done(fw["why"], False)
     if not as_json:
@@ -914,11 +919,11 @@ def _allow(as_json: bool) -> int:
             print("  " + shlex.join(c))
     if why := allow(fw["cmds"]):
         return done(why, False)
-    if after := firewall(port, bound):
+    if (after := firewall(port, bound)).get("why") or "unknown" in after:
         if after.get("unverified"):
             return done(after["why"], False)             # keep the complete mixed diagnostic
         return done(after.get("unknown") or "ufw ran, but still keeps phones out: auren doctor says why.", False)
-    return done(f"Done: ufw lets phones in on port {port}.", True)
+    return done(" ".join(filter(None, [f"Done: ufw lets phones in on port {port}.", after.get("unchecked")])), True)
 
 
 def app_link(version: str | None = None) -> tuple[str, str]:

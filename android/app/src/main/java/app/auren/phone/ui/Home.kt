@@ -78,10 +78,13 @@ import app.auren.phone.AurenState
 import app.auren.phone.Line
 import app.auren.phone.Link
 import app.auren.phone.LinkKind
+import app.auren.phone.NETBIRD_APP
 import app.auren.phone.Remote
+import app.auren.phone.TAILSCALE_APP
 import app.auren.phone.UpdateStatus
 import app.auren.phone.Updates
 import app.auren.phone.Who
+import app.auren.phone.vpnButtons
 
 @Composable
 fun HomeScreen(onInbox: () -> Unit, onSettings: () -> Unit, onPairAgain: () -> Unit, askMic: (() -> Unit) -> Unit) {
