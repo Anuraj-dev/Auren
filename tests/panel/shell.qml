@@ -71,6 +71,17 @@ ShellRoot {
         firewall: "The firewall (ufw) keeps phones out on this Wi-Fi.", can_allow: true } }
       if (kind === "tsoff") p.phoneSt = { on: true, port: 8735, addrs: [{ ip: "192.168.1.20", via: "lan", ok: true }],
         missing: { tailscale: "Tailscale is off or logged out: tailscale up" }, connected: [] }
+      var ts = { ip: "100.101.102.103", via: "tailscale", ok: true }, nb = { ip: "100.83.4.5", via: "netbird", ok: true }
+      var lan = { ip: "192.168.1.20", via: "lan", ok: true }
+      if (kind === "both") p.phoneSt = { on: true, port: 8735, addrs: [ts, nb, lan], missing: {},
+        connected: [{ id: "a1b2c3", name: "Pixel 9", via: "tailscale" }, { id: "d4e5f6", name: "Galaxy Tab", via: "netbird" }] }
+      if (kind === "nbonly") p.phoneSt = { on: true, port: 8735, addrs: [nb, lan], connected: [{ id: "a1b2c3", name: "Pixel 9", via: "netbird" }],
+        missing: { tailscale: "Tailscale is off: tailscale up" } }
+      if (kind === "bothoff") p.phoneSt = { on: true, port: 8735, addrs: [lan], connected: [],
+        missing: { tailscale: "Tailscale is off: tailscale up", netbird: "NetBird is off: netbird up" } }
+      if (kind === "nbpair") { p.phoneSt = { on: true, port: 8735, addrs: [ts, nb, lan], missing: {}, connected: [] }
+        p.pairStage = "showing"; p.pairing = { qr: run + "/phone-pair.png", expires: now + 263,
+          where: [{ ip: ts.ip, via: "tailscale" }, { ip: nb.ip, via: "netbird" }, { ip: lan.ip, via: "lan" }], warn: "" } }
       if (kind === "nophone") { p.phoneSt = { on: false, idle: true }; p.phones = [] }
       if (kind === "refused") { p.vocabMessage = "\"herdr\" is already in the built-in list."; p.vocabOk = false }
       if (kind === "cursor") { p.cursorActive = true; p.inNav = false; p.cursorRow = 1; p.cursorCol = 1 }

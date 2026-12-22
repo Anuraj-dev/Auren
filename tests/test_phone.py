@@ -1965,11 +1965,11 @@ def test_the_pc_remembers_its_tailscale_address_for_while_tailscale_is_off(monke
     """Paired on the Wi-Fi with Tailscale off, a phone used to know only the Wi-Fi's address, so with the
     phone on mobile data it couldn't find the PC even once Tailscale was on (only pairing again helped)."""
     lan = [{"ip": "192.168.1.20", "via": "lan"}]
-    assert phone.known_tailscale() is None and phone.reach(lan) == lan          # never up here: nothing to add
+    assert phone.known_vpn("tailscale") is None and phone.reach(lan) == lan          # never up here: nothing to add
     monkeypatch.setattr(phone, "tailscale_ip", lambda: ("100.92.1.2", ""))
     monkeypatch.setattr(phone, "lan_addresses", lambda: (["192.168.1.20"], ""))
     phone.addresses()                                                           # the server sees Tailscale up
-    assert phone.known_tailscale() == "100.92.1.2"
+    assert phone.known_vpn("tailscale") == "100.92.1.2"
     up = [{"ip": "100.92.1.2", "via": "tailscale"}] + lan
     assert phone.reach(up) == up                                                # up: only where it listens
     assert phone.reach(lan) == lan + [{"ip": "100.92.1.2", "via": "tailscale", "later": True}]
@@ -1977,9 +1977,9 @@ def test_the_pc_remembers_its_tailscale_address_for_while_tailscale_is_off(monke
     phone.addresses()
     assert phone.reach(lan)[-1]["ip"] == "100.92.7.7"
     phone.TAILSCALE_SEEN.write_text('{"ip": "8.8.8.8"}')                        # never a non-tailnet address
-    assert phone.known_tailscale() is None and phone.reach(lan) == lan
+    assert phone.known_vpn("tailscale") is None and phone.reach(lan) == lan
     phone.TAILSCALE_SEEN.write_text("not json")
-    assert phone.known_tailscale() is None
+    assert phone.known_vpn("tailscale") is None
 
 
 def test_pairing_with_tailscale_off_still_gives_the_phone_the_tailscale_address(monkeypatch, capsys):
@@ -1988,7 +1988,7 @@ def test_pairing_with_tailscale_off_still_gives_the_phone_the_tailscale_address(
         "on": True, "port": 8735, "fp": "ab" * 32, "pid": os.getpid(), "addrs": [
             {"ip": "192.168.1.20", "via": "lan", "ok": True}], "missing": {"tailscale": "Tailscale is off or logged out"}})
     monkeypatch.setattr(phone.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt))
-    phone.remember_tailscale("100.92.1.2")
+    phone.remember_vpn("tailscale", "100.92.1.2")
     assert phone.main(["pair", "--json"]) == 130                                 # cancelled while it waits
     line = json.loads(capsys.readouterr().out.splitlines()[0])
     assert parse_qs(urlparse(line["uri"]).query)["hosts"] == ["192.168.1.20,100.92.1.2"]
@@ -1998,7 +1998,7 @@ def test_pairing_with_tailscale_off_still_gives_the_phone_the_tailscale_address(
 
 def test_a_hello_gives_the_phone_the_remembered_tailscale_address(server):
     client, _, hub = server
-    phone.remember_tailscale("100.92.1.2")
+    phone.remember_vpn("tailscale", "100.92.1.2")
     hub.addrs, hub.fp = [{"ip": "192.168.1.20", "via": "lan"}], "ab" * 32
     addrs = client.get("/v1/hello").json()["addrs"]
     assert [a["ip"] for a in addrs] == ["192.168.1.20", "100.92.1.2"] and addrs[1]["later"] is True
@@ -2027,7 +2027,7 @@ def test_an_idle_server_still_keeps_the_tailscale_address(monkeypatch):
     async def go():
         task = asyncio.create_task(phone_server.supervise(_Daemon()))
         try:
-            await _until(lambda: phone.known_tailscale() == "100.92.1.2")
+            await _until(lambda: phone.known_vpn("tailscale") == "100.92.1.2")
             return phone.status()
         finally:
             task.cancel()
@@ -2048,7 +2048,7 @@ def test_a_stopped_tailscale_isnt_listened_on_but_its_address_is_kept(monkeypatc
     status.update(BackendState="Stopped", TailscaleIPs=["100.120.250.39", "fd7a:115c:a1e0::4a39:fa27"])
     ip, why = REAL_TAILSCALE_IP()
     assert ip is None and why == "Tailscale is off: tailscale up"
-    assert phone.known_tailscale() == "100.120.250.39"                 # the same address once it's up
+    assert phone.known_vpn("tailscale") == "100.120.250.39"                 # the same address once it's up
     status.update(BackendState="Running")
     assert REAL_TAILSCALE_IP() == ("100.120.250.39", "")
     status.clear()
@@ -2313,18 +2313,18 @@ def test_netbird_reads_current_and_legacy_status_and_remembers_its_address(monke
     _netbird_run(monkeypatch, {"netbirdIp": "100.101.226.147/16", "daemonStatus": "Connected",
                               "management": {"connected": True}})
     assert REAL_NETBIRD_IP() == ("100.101.226.147", "")
-    assert phone.known_netbird() == "100.101.226.147"
+    assert phone.known_vpn("netbird") == "100.101.226.147"
     assert stat.S_IMODE(os.stat(phone.NETBIRD_SEEN).st_mode) == 0o600
     assert phone.NETBIRD_SEEN.read_text() != "" and "100.101.226.147" in phone.NETBIRD_SEEN.read_text()
     _netbird_run(monkeypatch, {"localPeerState": {"ip": "100.83.4.5/16"}})
     assert REAL_NETBIRD_IP() == ("100.83.4.5", "")
-    assert phone.known_netbird() == "100.83.4.5"
+    assert phone.known_vpn("netbird") == "100.83.4.5"
 
 
 def test_netbird_unavailable_states_and_bad_output(monkeypatch):
     _netbird_run(monkeypatch, {"netbirdIp": "100.83.4.5/16", "daemonStatus": "Disconnected"})
     assert REAL_NETBIRD_IP() == (None, "NetBird is off: netbird up")
-    assert phone.known_netbird() == "100.83.4.5"                         # remembered while off
+    assert phone.known_vpn("netbird") == "100.83.4.5"                         # remembered while off
     _netbird_run(monkeypatch, {"netbirdIp": "100.83.4.5/16", "management": {"connected": False}})
     assert REAL_NETBIRD_IP() == (None, "NetBird is off: netbird up")
     _netbird_run(monkeypatch, {"netbirdIp": "100.83.4.5/16", "daemonStatus": "NeedsLogin"})
@@ -2351,8 +2351,8 @@ def test_addresses_advertise_tailscale_then_netbird_then_lan_and_dedupe(monkeypa
 
 
 def test_reach_keeps_each_vpns_remembered_address_while_another_is_up():
-    phone.remember_tailscale("100.92.1.2")
-    phone.remember_netbird("100.83.4.5")
+    phone.remember_vpn("tailscale", "100.92.1.2")
+    phone.remember_vpn("netbird", "100.83.4.5")
     lan = [{"ip": "192.168.1.20", "via": "lan"}]
     both = [{"ip": "100.92.1.2", "via": "tailscale", "later": True},
             {"ip": "100.83.4.5", "via": "netbird", "later": True}]
@@ -2363,16 +2363,16 @@ def test_reach_keeps_each_vpns_remembered_address_while_another_is_up():
     assert phone.reach(ts + lan) == ts + lan + [{"ip": "100.83.4.5", "via": "netbird", "later": True}]
     assert phone.reach(nb + ts + lan) == nb + ts + lan                    # nothing remembered when both up
     phone.NETBIRD_SEEN.write_text('{"ip": "8.8.8.8"}')                    # never a non-overlay address
-    assert phone.known_netbird() is None and phone.reach(lan) == lan + both[:1]
+    assert phone.known_vpn("netbird") is None and phone.reach(lan) == lan + both[:1]
     phone.NETBIRD_SEEN.write_text("not json")
-    assert phone.known_netbird() is None
+    assert phone.known_vpn("netbird") is None
 
 
 def test_note_vpns_remembers_both_providers(monkeypatch):
     monkeypatch.setattr(phone, "tailscale_ip", lambda: ("100.92.1.2", ""))
     monkeypatch.setattr(phone, "netbird_ip", lambda: ("100.83.4.5", ""))
     phone.note_vpns()
-    assert phone.known_tailscale() == "100.92.1.2" and phone.known_netbird() == "100.83.4.5"
+    assert phone.known_vpn("tailscale") == "100.92.1.2" and phone.known_vpn("netbird") == "100.83.4.5"
 
 
 def test_vpn_links_use_the_verified_interface_and_subnet(monkeypatch):
@@ -2512,17 +2512,21 @@ def test_vpn_probes_run_concurrently(monkeypatch):
     assert phone._probe_vpns() == [("tailscale", "100.92.1.2", ""), ("netbird", "100.83.4.5", "")]
 
 
-def test_vpn_warning_uses_the_other_active_path_or_lan_disabled(monkeypatch):
+def test_no_vpn_warning_while_another_vpn_works(monkeypatch):
     ts_up = [{"ip": "100.92.1.2", "via": "tailscale", "ok": True}]
     st = {"missing": {"netbird": "NetBird is off: netbird up"}, "addrs": ts_up}
-    assert phone.vpn_warn(st) == ("NetBird is off on this PC; the phone reaches it over Tailscale for now."
-                                  " Turn NetBird on (netbird up) to use it too.")
+    assert phone.vpn_warn(st) == ""                 # phones use Tailscale: nothing to fix
     st = {"missing": {"netbird": "NetBird is off: netbird up"}, "addrs": []}
     assert "only on this Wi-Fi" in phone.vpn_warn(st)
     st = {"missing": {"netbird": "NetBird is off: netbird up", "lan": "off (phone.lan = false)"}, "addrs": []}
     assert "only on this Wi-Fi" not in phone.vpn_warn(st) and "can't reach it from elsewhere until" in phone.vpn_warn(st)
     st = {"missing": {"netbird": "the same address as Tailscale"}, "addrs": ts_up}
-    assert phone.vpn_warn(st) == "NetBird: the same address as Tailscale."
+    assert phone.vpn_warn(st) == ""                 # doctor still says so
+    st = {"missing": {"tailscale": "Tailscale is off: tailscale up", "netbird": "NetBird is off: netbird up"}, "addrs": []}
+    assert phone.vpn_warn(st).startswith("Tailscale and NetBird are off on this PC, so for now the phone works only on"
+                                         " this Wi-Fi. To use it from elsewhere, turn one on (tailscale up, or netbird up)")
+    phone.remember_vpn("tailscale", "100.92.1.2")      # one with an address kept still comes first
+    assert phone.vpn_warn(st).startswith("Tailscale is off on this PC. The code still carries its Tailscale address")
 
 
 def test_netbird_firewall_rule_and_tailscale_exemption_stays_tailscale_only(monkeypatch, tmp_path):

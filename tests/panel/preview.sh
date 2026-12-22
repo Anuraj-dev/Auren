@@ -5,7 +5,7 @@
 #
 # shots: a comma list of page[:state], pages 0-6 (Home, Mascot, Voice, Brain, Vocabulary, Phone, Updates), states:
 # available, confirm, updating, failed (Updates page), refused (Vocabulary page), pairing (a QR code up),
-# firewall (ufw keeps phones out: the firewall step, before the QR code), tsoff (Tailscale off on the PC), nophone (none paired, not listening), app (Get the app's QR code) (Phone page), cursor, nav, down (the keyboard cursor; down goes to the page's last row),
+# firewall (ufw keeps phones out: the firewall step, before the QR code), tsoff (Tailscale off on the PC), nophone (none paired, not listening), both (Tailscale and NetBird on), nbonly (Tailscale off, NetBird on), bothoff (both off), nbpair (pairing with both), app (Get the app's QR code) (Phone page), cursor, nav, down (the keyboard cursor; down goes to the page's last row),
 # awaiting (Auren is asking two yes/no questions: every page of that run shows it), autosend (auto-send is on,
 # after 5 s: every page of that run too), herdr (both the Herdr app and herdr are installed: the Brain page offers
 # the choice; every page of that run too).

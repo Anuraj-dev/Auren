@@ -63,7 +63,6 @@ MAX_FILE = 50 * 1024 * 1024         # biggest file send_to_phone sends
 KEEP = 200                          # inbox items kept (older ones and their files go)
 KINDS = ("text", "link", "image", "file")
 OVERLAY = ipaddress.ip_network("100.64.0.0/10")     # mesh-VPN addresses (Tailscale, NetBird): CGNAT range
-TAILNET = OVERLAY
 VPN_NAMES = {"tailscale": "Tailscale", "netbird": "NetBird"}
 VPNS = tuple(VPN_NAMES)
 PRIVATE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))  # RFC 1918
@@ -417,7 +416,7 @@ def netbird_ip() -> tuple[str | None, str]:
         raw = st["localPeerState"].get("ip")
     ip = _overlay_host(raw) if isinstance(raw, str) else None
     if ip:
-        remember_netbird(ip)
+        remember_vpn("netbird", ip)
     state = str(st.get("daemonStatus") or "")
     if state and state != "Connected":
         return None, NETBIRD_DOWN.get(state, f"NetBird isn't running ({state})") + f": {netbird_up()}"
@@ -434,7 +433,7 @@ def netbird_ip() -> tuple[str | None, str]:
 def tailscale_ip() -> tuple[str | None, str]:
     """This machine's Tailscale IPv4 address while Tailscale runs, or (None, why not). From `tailscale status
     --json`: `tailscale ip` prints the address even while Tailscale is stopped, when nothing can bind it. A
-    stopped Tailscale's address is still kept ([remember_tailscale]): it's the same once it's up again."""
+    stopped Tailscale's address is still kept ([remember_vpn]): it's the same once it's up again."""
     cli = tailscale_cli()
     if not cli:
         return None, "Tailscale isn't installed"
@@ -453,7 +452,7 @@ def tailscale_ip() -> tuple[str | None, str]:
     ip = next((a for a in st.get("TailscaleIPs") or [] if isinstance(a, str) and is_overlay(a)), None)
     state = str(st.get("BackendState") or "")
     if ip:
-        remember_tailscale(ip)
+        remember_vpn("tailscale", ip)
     if state == "Running" and ip:
         return ip, ""
     return None, TAILSCALE_DOWN.get(state, f"Tailscale isn't running ({state or 'unknown'})") + f": {tailscale_up()}"
@@ -470,10 +469,6 @@ def _overlay_host(value: str) -> str | None:
 
 def is_overlay(ip: str) -> bool:
     return _overlay_host(ip) is not None
-
-
-def is_tailnet(ip: str) -> bool:
-    return is_overlay(ip)
 
 
 def _seen_path(via: str) -> Path:
@@ -495,22 +490,6 @@ def known_vpn(via: str) -> str | None:
     data = _read(_seen_path(via), {})
     ip = data.get("ip") if isinstance(data, dict) else None
     return ip if isinstance(ip, str) and is_overlay(ip) else None
-
-
-def remember_tailscale(ip: str) -> None:
-    remember_vpn("tailscale", ip)
-
-
-def known_tailscale() -> str | None:
-    return known_vpn("tailscale")
-
-
-def remember_netbird(ip: str) -> None:
-    remember_vpn("netbird", ip)
-
-
-def known_netbird() -> str | None:
-    return known_vpn("netbird")
 
 
 def _probe_vpns() -> list[tuple[str, str | None, str]]:
@@ -654,23 +633,13 @@ def addresses(lan: bool = True) -> tuple[list[tuple[str, str]], dict]:
     address."""
     why = {}
     out: list[tuple[str, str]] = []
-    probes = (("tailscale", tailscale_ip), ("netbird", netbird_ip))
-    with ThreadPoolExecutor(max_workers=len(probes) + 1) as pool:
-        futures = [(via, pool.submit(probe)) for via, probe in probes]
+    with ThreadPoolExecutor(max_workers=1) as pool:      # the LAN while the VPNs are asked
         lan_fut = pool.submit(lan_addresses) if lan else None
-        results = []
-        for via, fut in futures:
-            try:
-                ip, why_via = fut.result()
-            except Exception as e:  # noqa: BLE001 - one broken probe doesn't hide the other path
-                ip, why_via = None, f"{via} probe failed ({type(e).__name__})"
-            results.append((via, ip, why_via))
-        lan_res = None
-        if lan_fut:
-            try:
-                lan_res = lan_fut.result()
-            except Exception as e:  # noqa: BLE001
-                lan_res = ([], f"couldn't list the network interfaces ({type(e).__name__})")
+        results = _probe_vpns()
+        try:
+            lan_res = lan_fut.result() if lan_fut else None
+        except Exception as e:  # noqa: BLE001
+            lan_res = ([], f"couldn't list the network interfaces ({type(e).__name__})")
     for via, ip, why_via in results:
         if ip and is_overlay(ip):
             same = next((other for existing, other in out if existing == ip), None)
@@ -799,41 +768,50 @@ def _ago(t: float) -> str:
         f"{int(s // 3600)} h ago" if s < 86400 else time.strftime("%Y-%m-%d", time.localtime(t))
 
 
-def vpn_warn(st: dict) -> str:
-    """What pairing now means for reaching the PC from elsewhere, or "": an installed VPN on this PC is off.
-    The code carries each VPN's remembered address if there is one ([reach]); if not, the phone learns it the
-    first time it connects on this Wi-Fi after the VPN is up. Never "pair again"."""
+def vpn_warn(st: dict, machine: str = "PC") -> str:
+    """What pairing now means for reaching this machine from elsewhere, or "": an installed VPN is off and none
+    is on (with one on, phones use it). The code carries each VPN's remembered address if there is one
+    ([reach]); if not, the phone learns it the first time it connects on this Wi-Fi after the VPN is up.
+    Never "pair again"."""
     missing = st.get("missing") or {}
-    active = [a.get("via") for a in st.get("addrs") or [] if a.get("ok") and a.get("via") in VPN_NAMES]
-    notes = []
-    for via, name in VPN_NAMES.items():
+    if any(a.get("ok") and a.get("via") in VPN_NAMES for a in st.get("addrs") or []):
+        return ""
+    notes, off, later = [], [], []
+    for via, name in VPN_NAMES.items():        # Tailscale first
         why = missing.get(via, "")
         if not why or "isn't installed" in why:
             continue
         if "same address" in why or "outside" in why or "interface" in why:
             notes.append(f"{name}: {why}.")
-            continue
-        up = tailscale_up() if via == "tailscale" else netbird_up()
-        if known_vpn(via):
-            notes.append(f"{name} is off on this PC. The code still carries its {name} address, so the phone"
-                         f" reaches the PC from elsewhere once {name} is on again ({up}).")
         else:
-            others = [VPN_NAMES[o] for o in active if o != via]
-            lan_off = str(missing.get("lan", "")).startswith("off (phone.lan = false)")
-            if others:
-                notes.append(f"{name} is off on this PC; the phone reaches it over {' and '.join(others)} for now."
-                             f" Turn {name} on ({up}) to use it too.")
-            elif lan_off:
-                notes.append(f"{name} is off on this PC, so the phone can't reach it from elsewhere until"
-                             f" {name} is on ({up}).")
-            else:
-                notes.append(f"{name} is off on this PC, so for now the phone works only on this Wi-Fi. To use it"
-                             f" from elsewhere, {up}: the phone picks up the address the next time it connects here.")
-    return " ".join(notes)
+            (later if known_vpn(via) else off).append(via)
 
+    def up(via: str) -> str:
+        if machine == "Mac":
+            return "its menu bar icon" if via == "tailscale" else "netbird up"
+        return tailscale_up() if via == "tailscale" else netbird_up()
 
-def tailscale_off(st: dict) -> str:
-    return vpn_warn(st)
+    def names(vias: list[str]) -> str:
+        n = [VPN_NAMES[v] for v in vias]
+        return n[0] if len(n) == 1 else ", ".join(n[:-1]) + " and " + n[-1]
+
+    first: list[tuple[int, str]] = []     # what holds Tailscale comes first
+    if later:
+        first.append((VPNS.index(later[0]), f"{names(later)} {'are' if len(later) > 1 else 'is'} off on this {machine}. The code still carries"
+                        f" its {names(later)} address{'es' if len(later) > 1 else ''}, so the phone reaches the {machine}"
+                        " from elsewhere once it's on again"
+                        f" ({', or '.join(up(v) for v in later)})."))
+    if off:
+        is_ = "are" if len(off) > 1 else "is"
+        ups = ", or ".join(up(v) for v in off)
+        if str(missing.get("lan", "")).startswith("off (phone.lan = false)"):
+            first.append((VPNS.index(off[0]), f"{names(off)} {is_} off on this {machine}, so the phone can't reach it from elsewhere until"
+                            f" {'one' if len(off) > 1 else 'it'} is on ({ups})."))
+        else:
+            first.append((VPNS.index(off[0]), f"{names(off)} {is_} off on this {machine}, so for now the phone works only on this Wi-Fi. To"
+                            f" use it from elsewhere, turn {'one' if len(off) > 1 else 'it'} on ({ups}): the phone picks"
+                            " up the address the next time it connects here."))
+    return " ".join([text for _, text in sorted(first)] + notes)
 
 
 def lan_networks(ips: list[str]) -> list[str]:

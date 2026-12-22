@@ -267,6 +267,9 @@ Panel {
     }
   }
   function loadPhones() { phonesProc.running = false; phonesProc.running = true }
+  function listJoin(items, word) {     // "a", "a and b", "a, b and c"
+    return items.length < 2 ? items.join("") : items.slice(0, -1).join(", ") + " " + word + " " + items[items.length - 1]
+  }
   function viaName(v) { return v === "tailscale" ? "Tailscale" : v === "netbird" ? "NetBird" : "Wi-Fi" }
   function connectedVia(id) {
     var c = (root.phoneSt.on ? root.phoneSt.connected || [] : []).find(function(x) { return x.id === id })
@@ -274,39 +277,37 @@ Panel {
   }
   readonly property string phoneStatus: {
     if (!root.daemonAlive) return "Auren is off, so the phone can't reach it."
-    if (root.phoneSt.on) return "Listening on " + (root.phoneSt.addrs || []).filter(function(a) { return a.ok })
-                                  .map(function(a) { return root.viaName(a.via) + " (" + a.ip + ")" }).join(" and ") + "."
+    if (root.phoneSt.on) return "Listening on " + root.listJoin((root.phoneSt.addrs || []).filter(function(a) { return a.ok })
+                                  .map(function(a) { return root.viaName(a.via) + " (" + a.ip + ")" }), "and") + "."
     if (root.phoneSt.idle || root.phoneSt.on === undefined) return "Not listening: no phone is paired. Pair one to start."
     return "Not listening: " + (root.phoneSt.why || "the phone server is off") + "."
   }
-  // A VPN is installed but off: a phone then reaches the PC only on this Wi-Fi, and one paired now gets no
-  // address for that VPN (auren phone pair says the same).
+  // No VPN is on, and one is installed: a phone then reaches the PC only on this Wi-Fi, and one paired now gets
+  // no address for it (auren phone pair says the same, phone.vpn_warn).
   readonly property string vpnWarn: {
     var missing = root.phoneSt.missing || {}
-    var addrs = root.phoneSt.addrs || []
-    var names = { "tailscale": "Tailscale", "netbird": "NetBird" }
+    var names = { "tailscale": "Tailscale", "netbird": "NetBird" }      // Tailscale first
     var ups = { "tailscale": "tailscale up", "netbird": "netbird up" }
-    var active = addrs.filter(function(a) { return a.ok && names[a.via] }).map(function(a) { return a.via })
-    var out = []
+    if ((root.phoneSt.addrs || []).some(function(a) { return a.ok && names[a.via] })) return ""    // phones use it
+    var off = [], notes = []
     for (var k in names) {
       var why = missing[k] || ""
       if (!why || why.indexOf("isn't installed") >= 0) continue
-      if (why.indexOf("same address") >= 0 || why.indexOf("outside") >= 0 || why.indexOf("interface") >= 0) {
-        out.push(names[k] + ": " + why + ".")
-        continue
-      }
-      var others = active.filter(function(x) { return x !== k }).map(function(x) { return names[x] })
-      if (others.length)
-        out.push(names[k] + " is off on this PC; phones reach it over " + others.join(" and ") + " for now. Turn it on ("
-                 + ups[k] + ") to use it too.")
-      else if ((missing.lan || "").indexOf("off (phone.lan = false)") === 0)
-        out.push(names[k] + " is off on this PC, so phones can't reach it from elsewhere until it is on (" + ups[k] + ").")
-      else
-        out.push(names[k] + " is off on this PC: phones reach it only on this Wi-Fi for now. Turn it on (" + ups[k]
-                 + ") to use the phone from anywhere; phones find the PC there by themselves.")
+      if (why.indexOf("same address") >= 0 || why.indexOf("outside") >= 0 || why.indexOf("interface") >= 0)
+        notes.push(names[k] + ": " + why + ".")
+      else off.push(k)
     }
-    return out.join(" ")
+    if (off.length) {
+      var who = root.listJoin(off.map(function(k) { return names[k] }), "and")
+      var how = off.map(function(k) { return ups[k] }).join(", or ")
+      notes.unshift(who + (off.length > 1 ? " are" : " is") + " off on this PC, so "
+        + ((missing.lan || "").indexOf("off (phone.lan = false)") === 0 ? "phones can't reach it yet. "
+           : "phones reach it only on this Wi-Fi for now. ")
+        + "Turn " + (off.length > 1 ? "one" : "it") + " on (" + how + ") to use the phone from anywhere; phones find the PC there by themselves.")
+    }
+    return notes.join(" ")
   }
+
 
   // Pairing: auren phone pair --json writes the QR code (a PNG) and prints a line for it, then one when a
   // phone paired or the code expired. Cancel (or closing the panel) stops it, and the code stops working.
@@ -1776,7 +1777,7 @@ Panel {
             visible: root.page === 5
 
             SectionTitle { text: "PHONE" }
-            Caption { text: "Talk to Auren from the Auren app on your Android phone: on this Wi-Fi, or anywhere over Tailscale or NetBird." }
+            Caption { text: "Talk to Auren from the Auren app on your Android phone: on this Wi-Fi, or anywhere over Tailscale (or NetBird)." }
 
             Card {
               implicitHeight: phoneStatusText.implicitHeight + Style.space(20)
@@ -1871,7 +1872,7 @@ Panel {
                 Caption {
                   text: "It works once, for " + Math.floor(root.pairLeft / 60) + ":" + ("0" + root.pairLeft % 60).slice(-2)
                         + " more, from a phone on "
-                        + (root.pairing.where || []).map(function(a) { return root.viaName(a.via) + " (" + a.ip + ")" }).join(" or ")
+                        + root.listJoin((root.pairing.where || []).map(function(a) { return root.viaName(a.via) + " (" + a.ip + ")" }), "or")
                         + "."
                 }
                 Caption {
