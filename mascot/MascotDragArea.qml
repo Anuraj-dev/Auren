@@ -1,14 +1,11 @@
 import QtQuick
 
-// The layer surface never moves. Measure every event in that fixed coordinate space,
-// keeping the original grab offset even when the pointer outruns the mascot or hits an edge.
+// Measure every event on the original surface, even after the mascot leaves it.
 MouseArea {
   id: root
   required property Item coordinateSpace
   required property real targetX
   required property real targetY
-  required property real maximumX
-  required property real maximumY
 
   property bool dragging: false
   readonly property bool held: gestureButton !== Qt.NoButton
@@ -16,7 +13,7 @@ MouseArea {
   property point pressPosition: Qt.point(0, 0)
   property point grabOffset: Qt.point(0, 0)
 
-  signal moved(real x, real y)
+  signal moved(real pointerX, real pointerY)
   signal dropped()
   signal tapped(int button)
 
@@ -31,8 +28,7 @@ MouseArea {
     var dx = p.x - pressPosition.x, dy = p.y - pressPosition.y
     if (!dragging && dx * dx + dy * dy <= drag.threshold * drag.threshold) return
     dragging = true
-    moved(Math.max(0, Math.min(Math.max(0, maximumX), p.x - grabOffset.x)),
-          Math.max(0, Math.min(Math.max(0, maximumY), p.y - grabOffset.y)))
+    moved(p.x, p.y)
   }
 
   function cancelDrag() {

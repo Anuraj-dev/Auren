@@ -57,11 +57,13 @@ ShellRoot {
     path: root.stateDir + "/mascot.json"
     printErrors: false
     atomicWrites: true
+    blockWrites: true  // finish each small write before another layout change can save
     onAdapterUpdated: if (root.placeReady) Qt.callLater(placeFile.writeAdapter)
     onLoaded: { root.placeReady = true; Qt.callLater(root.restorePosition) }
     onLoadFailed: { root.placeReady = true; Qt.callLater(root.restorePosition) }
     JsonAdapter {
       id: place
+      property string screen: ""
       property real x: -1
       property real y: -1
       property real size: 1
@@ -147,8 +149,13 @@ ShellRoot {
   readonly property bool asleep: (quiet && now - quietSince > prefs.sleepAfter) || mood === "off"
 
   // ---- the window ------------------------------------------------------------------------------
-  property bool hovered: false
-  readonly property bool dragging: area.dragging
+  property string screenName: ""
+  readonly property var win: outputs.instances.find(window => window.modelData?.name === screenName)
+                             || outputs.instances[0] || null
+  readonly property ShellScreen selectedScreen: win?.modelData ?? null
+  property MascotDragArea grabArea: null
+  readonly property bool hovered: win?.dragArea?.containsMouse ?? false
+  readonly property bool dragging: grabArea?.dragging ?? false
   readonly property real u: Math.round(6 * Math.max(0.6, Math.min(2.2, place.size)) * 2) / 2
   property real posX: 0
   property real posY: 0
@@ -156,21 +163,47 @@ ShellRoot {
   property bool placeReady: false
   property bool componentReady: false
   property bool positionReady: false
-  readonly property real viewportWidth: win.screen ? win.screen.width : 0
-  readonly property real viewportHeight: win.screen ? win.screen.height : 0
+  readonly property real screenX: selectedScreen?.x ?? 0
+  readonly property real screenY: selectedScreen?.y ?? 0
+  readonly property real viewportWidth: selectedScreen?.width ?? 0
+  readonly property real viewportHeight: selectedScreen?.height ?? 0
+
+  function moveMascot(source, x, y, offset) {
+    const desktopX = x + source.x
+    const desktopY = y + source.y
+    const screens = Quickshell.screens
+    const destination = screens.find(s => desktopX >= s.x && desktopX < s.x + s.width
+                                       && desktopY >= s.y && desktopY < s.y + s.height)
+    // Interactive edges still clamp on a single output. In a gap, retain the last valid output.
+    if (!destination && screens.length !== 1) return
+    const screen = destination || source
+    screenName = screen.name
+    posX = desktopX - screen.x - offset.x
+    posY = desktopY - screen.y - offset.y
+    if (screens.length === 1) clampPos()
+  }
+
+  function finishDrag() {
+    clampPos()
+    savePos()
+  }
 
   function clampPos() {
-    if (!positionReady) return
+    if (!positionReady || viewportWidth <= 0 || viewportHeight <= 0) return
     posX = Math.max(0, Math.min(Math.max(0, viewportWidth - mascot.implicitWidth), posX))
     posY = Math.max(0, Math.min(Math.max(0, viewportHeight - mascot.implicitHeight), posY))
   }
   function savePos() {
-    if (!positionReady) return
+    if (!positionReady || viewportWidth <= 0 || viewportHeight <= 0) return
+    screenName = selectedScreen.name
+    place.screen = screenName
     place.x = Math.round(posX)
     place.y = Math.round(posY)
   }
   function restorePosition() {
-    if (positionReady || !componentReady || !prefsReady || !placeReady || !mascotLoader.item || viewportWidth <= 0 || viewportHeight <= 0) return
+    if (positionReady || !componentReady || !prefsReady || !placeReady || !mascotLoader.item) return
+    screenName = place.screen
+    if (viewportWidth <= 0 || viewportHeight <= 0) return
     posX = isFinite(place.x) && place.x >= 0 ? place.x : viewportWidth - mascot.implicitWidth - 40
     posY = isFinite(place.y) && place.y >= 0 ? place.y : viewportHeight - mascot.implicitHeight - 40
     positionReady = true
@@ -178,15 +211,13 @@ ShellRoot {
     savePos()
   }
   function geometryChanged() {
-    area.cancelDrag()
+    grabArea?.cancelDrag()
     if (viewportWidth <= 0 || viewportHeight <= 0) return
     if (!positionReady) { restorePosition(); return }
     clampPos()
     savePos()
   }
   Component.onCompleted: { componentReady = true; Qt.callLater(root.restorePosition) }
-  onViewportWidthChanged: Qt.callLater(root.geometryChanged)
-  onViewportHeightChanged: Qt.callLater(root.geometryChanged)
   onUChanged: Qt.callLater(root.geometryChanged)
   onKindChanged: Qt.callLater(root.geometryChanged)
 
@@ -211,12 +242,12 @@ ShellRoot {
     m.awaiting = Qt.binding(() => root.awaiting)
     m.hovered = Qt.binding(() => root.hovered)
     m.watching = Qt.binding(() => root.cursorMoving)
-    m.pointerX = Qt.binding(() => (root.hovered ? area.mouseX : root.cursorX - root.posX - area.x) / area.width)
-    m.pointerY = Qt.binding(() => (root.hovered ? area.mouseY : root.cursorY - root.posY - area.y) / area.height)
-    m.placeX = Qt.binding(() => root.posX / root.u)
-    m.placeY = Qt.binding(() => root.posY / root.u)
-    m.grabX = Qt.binding(() => area.grabOffset.x / root.u - m.padX)
-    m.grabY = Qt.binding(() => area.grabOffset.y / root.u - m.padTop)
+    m.pointerX = Qt.binding(() => (root.hovered ? root.win.dragArea.mouseX : root.cursorX - root.screenX - root.posX - hitX) / m.hitbox.width)
+    m.pointerY = Qt.binding(() => (root.hovered ? root.win.dragArea.mouseY : root.cursorY - root.screenY - root.posY - hitY) / m.hitbox.height)
+    m.placeX = Qt.binding(() => (root.posX + root.screenX) / root.u)
+    m.placeY = Qt.binding(() => (root.posY + root.screenY) / root.u)
+    m.grabX = Qt.binding(() => (root.grabArea?.grabOffset.x ?? 0) / root.u - m.padX)
+    m.grabY = Qt.binding(() => (root.grabArea?.grabOffset.y ?? 0) / root.u - m.padTop)
     m.dragging = Qt.binding(() => root.dragging)
     Qt.callLater(root.restorePosition)
     Qt.callLater(root.geometryChanged)
@@ -227,59 +258,73 @@ ShellRoot {
     function onImplicitHeightChanged() { Qt.callLater(root.geometryChanged) }
   }
 
-  PanelWindow {
-    id: win
-    visible: root.positionReady && !place.hidden
-    onVisibleChanged: if (!visible && area) area.cancelDrag()
-    onScreenChanged: Qt.callLater(root.geometryChanged)
-    color: "transparent"
-    WlrLayershell.namespace: "auren-mascot"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-    exclusionMode: ExclusionMode.Ignore
+  readonly property real hitX: mascot.hitbox.x + mascot.padX * mascot.u
+  readonly property real hitY: mascot.hitbox.y + mascot.padTop * mascot.u
 
-    // A fixed surface avoids layer-shell reconfiguration and ambiguous event coordinates at drag
-    // start/end. Everything outside the hitbox is click-through, except while a button is held.
-    anchors { left: true; top: true; right: true; bottom: true }
-    margins { left: 0; top: 0; right: 0; bottom: 0 }
-    mask: Region {
-      x: area.held ? 0 : Math.floor(root.posX + area.x)
-      y: area.held ? 0 : Math.floor(root.posY + area.y)
-      width: area.held ? win.width : Math.ceil(root.posX + area.x + area.width) - x
-      height: area.held ? win.height : Math.ceil(root.posY + area.y + area.height) - y
+  Item {
+    id: holder
+    parent: root.win?.contentItem ?? null
+    x: root.posX
+    y: root.posY
+    width: mascot.implicitWidth
+    height: mascot.implicitHeight
+    opacity: root.mood === "off" ? 0.4 : root.drowsy ? prefs.idleOpacity : 1
+    Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.InOutQuad } }
+    layer.enabled: opacity < 0.999      // fade as one picture, so overlapping parts don't show through
+
+    Loader {
+      id: mascotLoader
+      sourceComponent: root.kind === "veyra" ? veyraComponent : root.kind === "neri" ? neriComponent : aurenComponent
+      onLoaded: root.bindMascot(item)
     }
+  }
 
-    Item {
-      id: holder
-      x: root.posX
-      y: root.posY
-      width: mascot.implicitWidth
-      height: mascot.implicitHeight
-      opacity: root.mood === "off" ? 0.4 : root.drowsy ? prefs.idleOpacity : 1
-      Behavior on opacity { NumberAnimation { duration: 700; easing.type: Easing.InOutQuad } }
-      layer.enabled: opacity < 0.999      // fade as one picture, so overlapping parts don't show through
+  Variants {
+    id: outputs
+    model: Quickshell.screens
+    onInstancesChanged: Qt.callLater(root.geometryChanged)
 
-      Loader {
-        id: mascotLoader
-        sourceComponent: root.kind === "veyra" ? veyraComponent : root.kind === "neri" ? neriComponent : aurenComponent
-        onLoaded: root.bindMascot(item)
+    PanelWindow {
+      id: overlay
+      required property ShellScreen modelData
+      screen: modelData
+      readonly property alias dragArea: area
+      readonly property bool selected: root.win === overlay
+      readonly property rect screenGeometry: Qt.rect(modelData.x, modelData.y, modelData.width, modelData.height)
+      onScreenGeometryChanged: Qt.callLater(root.geometryChanged)
+
+      // Only the character changes surfaces. Keep the source surface and its input grab until release.
+      visible: root.positionReady && !place.hidden && (selected || area.held)
+      onVisibleChanged: if (!visible) area.cancelDrag()
+      color: "transparent"
+      WlrLayershell.namespace: "auren-mascot"
+      WlrLayershell.layer: WlrLayer.Overlay
+      WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+      exclusionMode: ExclusionMode.Ignore
+      anchors { left: true; top: true; right: true; bottom: true }
+      mask: Region {
+        x: area.held ? 0 : Math.floor(area.x)
+        y: area.held ? 0 : Math.floor(area.y)
+        width: area.held ? overlay.width : area.enabled ? Math.ceil(area.x + area.width) - x : 0
+        height: area.held ? overlay.height : area.enabled ? Math.ceil(area.y + area.height) - y : 0
       }
 
       MascotDragArea {
         id: area
-        x: mascot.hitbox.x + mascot.padX * mascot.u
-        y: mascot.hitbox.y + mascot.padTop * mascot.u
+        x: root.posX + root.hitX
+        y: root.posY + root.hitY
         width: mascot.hitbox.width
         height: mascot.hitbox.height
-        coordinateSpace: win.contentItem
+        enabled: held || (overlay.selected && !root.grabArea)
+        coordinateSpace: overlay.contentItem
         targetX: root.posX
         targetY: root.posY
-        maximumX: root.viewportWidth - mascot.implicitWidth
-        maximumY: root.viewportHeight - mascot.implicitHeight
-        onEntered: root.hovered = true
-        onExited: root.hovered = false
-        onMoved: (x, y) => { root.posX = x; root.posY = y }
-        onDropped: root.savePos()
+        onHeldChanged: {
+          if (held) root.grabArea = area
+          else if (root.grabArea === area) root.grabArea = null
+        }
+        onMoved: (x, y) => root.moveMascot(overlay.modelData, x, y, grabOffset)
+        onDropped: root.finishDrag()
         onTapped: (button) => {
           if (button === Qt.LeftButton) root.clicked()
           else if (button === Qt.RightButton) mascot.poke()
@@ -290,7 +335,6 @@ ShellRoot {
           place.size = Math.max(0.6, Math.min(2.2, place.size * f))
         }
       }
-
     }
   }
 
@@ -305,9 +349,7 @@ ShellRoot {
   property real cursorMovedAt: 0
   readonly property bool cursorMoving: cursorMovedAt > 0 && now - cursorMovedAt < 4
   function cursorAt(x, y) {
-    if (!isFinite(x) || !isFinite(y) || !win.screen) return
-    x -= win.screen.x
-    y -= win.screen.y
+    if (!isFinite(x) || !isFinite(y)) return
     if (x === cursorX && y === cursorY) return
     cursorX = x
     cursorY = y
@@ -335,7 +377,7 @@ ShellRoot {
     id: cursorPoll
     interval: 50
     repeat: true
-    running: root.hyprSignature !== "" && win.visible && !root.drowsy && !root.asleep && !root.dragging
+    running: root.hyprSignature !== "" && win?.visible && !root.drowsy && !root.asleep && !root.dragging
              && (root.mood === "idle" || root.mood === "speaking")
     onTriggered: {
       if (!hypr.connected) { hypr.connected = true; return }
@@ -412,8 +454,8 @@ ShellRoot {
 
   PanelWindow {
     id: bubbleWin
-    visible: win.visible && root.bubbleText !== "" && win.screen !== null
-    screen: win.screen
+    visible: (win?.visible ?? false) && root.bubbleText !== ""
+    screen: root.selectedScreen
     color: "transparent"
     WlrLayershell.namespace: "auren-mascot-bubble"
     WlrLayershell.layer: WlrLayer.Overlay
@@ -583,12 +625,12 @@ ShellRoot {
     function poke(): string { mascot.poke(); return "poked" }
     function size(value: real): string { place.size = Math.max(0.6, Math.min(2.2, value)); return String(place.size) }
     function reset(): string {
-      area.cancelDrag()
+      grabArea?.cancelDrag()
       place.size = 1
-      if (!win.screen) return "no screen"
-      root.posX = win.screen.width - mascot.implicitWidth - 40
-      root.posY = win.screen.height - mascot.implicitHeight - 40
-      root.savePos()
+      if (!selectedScreen) return "no screen"
+      root.posX = viewportWidth - mascot.implicitWidth - 40
+      root.posY = viewportHeight - mascot.implicitHeight - 40
+      root.finishDrag()
       return "reset"
     }
     function state(): string { return JSON.stringify({ hidden: place.hidden, size: place.size, x: root.posX, y: root.posY, mood: mascot.mood, mascot: root.kind }) }

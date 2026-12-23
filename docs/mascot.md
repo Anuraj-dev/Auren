@@ -9,7 +9,7 @@ Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 | Code | `mascot/shell.qml` (windows, input, bubble), `mascot/mascots/<name>/` (the characters), `mascot/mascots/common/` (what they share) |
 | Runs as | `auren-mascot.service`, a systemd user service: `qs -n -p ~/.local/share/auren/mascot` |
 | Reads | `$XDG_RUNTIME_DIR/auren/state.json` (state, live transcript, activity, caption, yes/no question), `$XDG_RUNTIME_DIR/auren/level` (mic or voice loudness, ~20/s) |
-| Remembers | `~/.local/state/auren/mascot.json` (place, size, hidden) |
+| Remembers | `~/.local/state/auren/mascot.json` (monitor, position, size, visibility) |
 | Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel) |
 
 ## The characters
@@ -72,16 +72,15 @@ systemctl --user restart auren-mascot
   workspace, never takes keyboard focus, not in the window list.
 - **Input mask** = the body's mouse area outside a held gesture, so clicks around it reach the windows below. The bubble is a
   second layer surface that normally passes clicks through, with an input region for Yes/No buttons while a confirmation is open.
-- **Dragging:** the transparent layer surface stays screen-sized at a fixed origin. Only the mascot
-  moves, so pressing, dragging and releasing never resize or move the Wayland surface. The input mask
-  follows the same body rectangle as the mouse area; it covers the screen during a held gesture so a
-  fast pointer can't outrun it. Outside a gesture, the rest of the desktop remains click-through.
-  `MascotDragArea.qml` measures each event in the fixed surface coordinate space, applies Qt's drag
-  threshold, and keeps the original grab offset through edge clamping and direction changes. Only
-  the left button drags. Cancelled or interrupted drags save their last position and never trigger talk.
-- The mascot waits for its saved position, character and screen geometry before appearing. Resizing,
-  switching characters or changing screen geometry cancels any active drag and clamps the position
-  to the available screen. Saved coordinates are written together after the gesture, not per motion.
+- **Dragging:** hold the left button to move the mascot between connected monitors. The overlay
+  where the drag started keeps the pointer grab until release, and the same character moves to the
+  overlay under the pointer. The original grab offset stays fixed when crossing a monitor edge.
+  Outside a gesture, only the mascot’s hitbox accepts input. The speech bubble follows the
+  mascot to its destination monitor.
+- On release, Auren keeps the mascot within the destination monitor and saves its output name and
+  local position together. On startup it restores that monitor if connected, or uses an available
+  monitor. Older saved positions still work. Resizing, switching characters or changing the
+  display layout ends an active drag and keeps the mascot accessible without triggering talk.
 - **Animation:** every pose is oscillators driven by one clock × mood weights that fade in and out,
   so moods blend instead of jumping. The clock runs every frame only while Auren is doing something.
   Idle breathing is stepped at 10 fps, and the clock stops once the mascot has faded. All of this is in

@@ -16,9 +16,10 @@ Item {
       width: 96; height: 78
       coordinateSpace: scene
       targetX: holder.x; targetY: holder.y
-      maximumX: scene.width - holder.width
-      maximumY: scene.height - holder.height
-      onMoved: (x, y) => { holder.x = x; holder.y = y }
+      onMoved: (x, y) => {
+        holder.x = Math.max(0, Math.min(scene.width - holder.width, x - grabOffset.x))
+        holder.y = Math.max(0, Math.min(scene.height - holder.height, y - grabOffset.y))
+      }
     }
   }
   SignalSpy { id: taps; target: area; signalName: "tapped" }
