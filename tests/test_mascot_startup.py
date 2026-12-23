@@ -52,6 +52,8 @@ def test_position_waits_for_preferences_loading_or_failing(tmp_path, preferences
         kind: root.kind, x: root.posX, y: root.posY, screen: root.selectedScreen.name,
         screens: Quickshell.screens.map(s => ({ name: s.name, height: s.height })),
         renderedOnSelection: holder.parent === win.contentItem,
+        grabX: Math.round((mascot.grabX + mascot.padX) * root.u),
+        grabY: Math.round((mascot.grabY + mascot.padTop) * root.u),
         bubbleScreen: bubbleWin.screen?.name ?? "" })
     }
     function loadAuditPreferences(y: real, screen: string): string {
@@ -63,7 +65,9 @@ def test_position_waits_for_preferences_loading_or_failing(tmp_path, preferences
     function moveAudit(sourceName: string, destinationName: string): string {
       const source = Quickshell.screens.find(s => s.name === sourceName)
       const destination = Quickshell.screens.find(s => s.name === destinationName)
-      root.moveMascot(source, destination.x - source.x + 15, destination.y - source.y + 15, Qt.point(45, 45))
+      const sourceArea = outputs.instances.find(w => w.modelData.name === sourceName).dragArea
+      sourceArea.grabOffset = Qt.point(45, 45)
+      root.moveMascot(source, destination.x - source.x + 15, destination.y - source.y + 15, sourceArea.grabOffset)
       return "ok"
     }
     function dropAudit(): string { root.finishDrag(); return "ok" }
@@ -134,6 +138,8 @@ def test_position_waits_for_preferences_loading_or_failing(tmp_path, preferences
                     assert moved["renderedOnSelection"]
                     assert json.loads(state_file.read_text())["screen"] == origin
                 call("dropAudit")
+                released = audit()
+                assert (released["grabX"], released["grabY"]) == (45, 45)
                 wait_for(lambda: (saved := json.loads(state_file.read_text()))["screen"] == screens[-1]["name"]
                          and (saved["x"], saved["y"]) == (0, 0))
 

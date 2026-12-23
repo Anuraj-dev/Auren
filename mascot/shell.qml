@@ -154,6 +154,7 @@ ShellRoot {
                              || outputs.instances[0] || null
   readonly property ShellScreen selectedScreen: win?.modelData ?? null
   property MascotDragArea grabArea: null
+  property point lastGrabOffset: Qt.point(0, 0)
   readonly property bool hovered: win?.dragArea?.containsMouse ?? false
   readonly property bool dragging: grabArea?.dragging ?? false
   readonly property real u: Math.round(6 * Math.max(0.6, Math.min(2.2, place.size)) * 2) / 2
@@ -246,8 +247,8 @@ ShellRoot {
     m.pointerY = Qt.binding(() => (root.hovered ? root.win.dragArea.mouseY : root.cursorY - root.screenY - root.posY - hitY) / m.hitbox.height)
     m.placeX = Qt.binding(() => (root.posX + root.screenX) / root.u)
     m.placeY = Qt.binding(() => (root.posY + root.screenY) / root.u)
-    m.grabX = Qt.binding(() => (root.grabArea?.grabOffset.x ?? 0) / root.u - m.padX)
-    m.grabY = Qt.binding(() => (root.grabArea?.grabOffset.y ?? 0) / root.u - m.padTop)
+    m.grabX = Qt.binding(() => root.lastGrabOffset.x / root.u - m.padX)
+    m.grabY = Qt.binding(() => root.lastGrabOffset.y / root.u - m.padTop)
     m.dragging = Qt.binding(() => root.dragging)
     Qt.callLater(root.restorePosition)
     Qt.callLater(root.geometryChanged)
@@ -323,6 +324,7 @@ ShellRoot {
           if (held) root.grabArea = area
           else if (root.grabArea === area) root.grabArea = null
         }
+        onGrabOffsetChanged: root.lastGrabOffset = grabOffset
         onMoved: (x, y) => root.moveMascot(overlay.modelData, x, y, grabOffset)
         onDropped: root.finishDrag()
         onTapped: (button) => {
