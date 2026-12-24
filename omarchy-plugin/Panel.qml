@@ -853,7 +853,8 @@ Panel {
   ]
   readonly property var mascotActions: [
     { label: "Reset place", icon: "󰦛", tip: "Back to the bottom-right corner, normal size", enabled: root.mascotActive, run: function() { root.mascotIpc(["reset"]) } },
-    { label: "Poke", icon: "󰏩", tip: "Say hi", enabled: root.mascotActive, run: function() { root.mascotIpc(["poke"]) } }
+    { label: "Poke", icon: "󰏩", tip: "Say hi", enabled: root.mascotActive, run: function() { root.mascotIpc(["poke"]) } },
+    { label: "Dance", icon: "󰝚", tip: "Twenty seconds on the dance floor (click the mascot to stop it)", enabled: root.mascotActive, run: function() { root.mascotIpc(["dance"]) } }
   ]
   readonly property var voiceActions: [
     { label: "Test", icon: "󰐊", tip: "Say a sample sentence", run: function() { root.ctlRun(["say", root.sample]) } },

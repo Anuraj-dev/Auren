@@ -14,7 +14,7 @@
 // Faded when idle, asleep after a while. Which character shows is `mascot` in ~/.config/auren/mascot.json:
 // auren, veyra or neri (folders under mascots/, all built on mascots/common/MascotBase.qml); it switches live.
 // Remote control for the bar plugin:
-//   qs -p ~/.local/share/auren/mascot ipc call mascot toggle|show|hide|poke|reset|size <0.6..2.2>
+//   qs -p ~/.local/share/auren/mascot ipc call mascot toggle|show|hide|poke|dance|reset|size <0.6..2.2>
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -151,7 +151,7 @@ ShellRoot {
   onDraggingChanged: quietSince = Date.now() / 1000
   readonly property bool active: mood !== "idle" && mood !== "off"
   readonly property bool awaiting: mood === "idle" && st.awaiting === true && (st.until || 0) > now
-  readonly property bool quiet: !active && !awaiting && !hovered && !dragging
+  readonly property bool quiet: !active && !awaiting && !hovered && !dragging && !dancing
   readonly property bool drowsy: quiet && now - quietSince > prefs.fadeAfter
   readonly property bool asleep: (quiet && now - quietSince > prefs.sleepAfter) || mood === "off"
 
@@ -220,6 +220,7 @@ ShellRoot {
   }
   function geometryChanged() {
     grabArea?.cancelDrag()
+    land()
     if (viewportWidth <= 0 || viewportHeight <= 0) return
     if (!positionReady) { restorePosition(); return }
     clampPos()
@@ -234,7 +235,8 @@ ShellRoot {
   readonly property Item mascot: mascotLoader.item || placeholder
   Item { id: placeholder; property real u: 6; property real padX: 4; property real padTop: 6; implicitWidth: 144; implicitHeight: 108
          property Item hitbox: placeholder; property real bubbleAnchorY: 0; property string mood: "idle"
-         function poke() {} }
+         property bool dancing: false; property real danceT: 0
+         function poke() {} function dance() { return false } function stopDance() {} function dancePlace() { return { away: 0, x: 0, y: 0 } } }
   Component { id: veyraComponent; Veyra {} }
   Component { id: aurenComponent; Auren {} }
   Component { id: neriComponent; Neri {} }
@@ -266,10 +268,73 @@ ShellRoot {
     target: root.mascot
     function onImplicitWidthChanged() { Qt.callLater(root.geometryChanged) }
     function onImplicitHeightChanged() { Qt.callLater(root.geometryChanged) }
+    function onDanceTChanged() { root.follow() }
   }
 
   readonly property real hitX: mascot.hitbox.x + mascot.padX * mascot.u
   readonly property real hitY: mascot.hitbox.y + mascot.padTop * mascot.u
+
+  // ---- dancing ------------------------------------------------------------------------------------
+  // `auren-ctl dance`, or "dance" said to it: the daemon notes when it was asked in state.json, and it starts
+  // once Auren is done talking.
+  property real danced: 0
+  function danceIfAsked() {
+    var asked = st.dance || 0
+    if (!asked || asked === danced || Date.now() / 1000 - asked > 30) return
+    if (dance() === "dancing") danced = asked
+  }
+  onStChanged: Qt.callLater(root.danceIfAsked)
+
+  // It dances all over the monitor it is on and comes back: home is where it was, and stays its saved place.
+  readonly property bool dancing: mascot.dancing
+  property bool away: false          // it isn't at home: dancing, or on its way back
+  property bool caught: false        // pressed in the middle of a dance: a click only ends the dance
+  property real homeX: 0
+  property real homeY: 0
+  readonly property bool shown: positionReady && !place.hidden
+  onShownChanged: if (!shown) land()
+  function dance() {
+    if (!shown) return "hidden"
+    if (mood === "off") return "off"
+    return !grabArea && mascot.dance() ? "dancing" : "busy"
+  }
+  onDancingChanged: {
+    quietSince = Date.now() / 1000
+    if (!dancing) { goHome(); return }
+    glide.stop()
+    if (!away) { homeX = posX; homeY = posY; away = true }
+  }
+  function follow() {
+    if (!dancing || !away) return
+    var p = mascot.dancePlace(), w = Math.max(0, viewportWidth - mascot.implicitWidth), h = Math.max(0, viewportHeight - mascot.implicitHeight)
+    posX = homeX + (w * (homeX > w / 2 ? 1 - p.x : p.x) - homeX) * p.away
+    posY = homeY + (h * p.y - homeY) * p.away
+  }
+  function goHome() {                // it was stopped somewhere: float back, unless it's being held
+    if (!away || held) return
+    if (Math.abs(posX - homeX) + Math.abs(posY - homeY) < 1) { posX = homeX; posY = homeY; away = false }
+    else glide.restart()
+  }
+  function land() {                  // home at once: the screen or its size changed under it
+    if (!away) return
+    away = caught = false
+    glide.stop()
+    mascot.stopDance()
+    posX = homeX
+    posY = homeY
+  }
+  ParallelAnimation {
+    id: glide
+    NumberAnimation { target: root; property: "posX"; to: root.homeX; duration: 800; easing.type: Easing.InOutQuad }
+    NumberAnimation { target: root; property: "posY"; to: root.homeY; duration: 800; easing.type: Easing.InOutQuad }
+    onFinished: root.away = false
+  }
+  readonly property bool held: grabArea !== null
+  onHeldChanged: {
+    if (held && away) { caught = true; glide.stop(); mascot.stopDance() }
+    else if (!held) Qt.callLater(root.letGo)
+  }
+  function letGo() { if (caught && !held) { caught = false; goHome() } }
 
   property real mascotOpacity: root.mood === "off" ? 0.4 : root.drowsy ? prefs.idleOpacity : 1
   Behavior on mascotOpacity { NumberAnimation { duration: 700; easing.type: Easing.InOutQuad } }
@@ -296,7 +361,7 @@ ShellRoot {
       onScreenGeometryChanged: Qt.callLater(root.geometryChanged)
 
       // Only the character changes surfaces. Keep the source surface and its input grab until release.
-      visible: root.positionReady && !place.hidden && (selected || area.held)
+      visible: root.shown && (selected || area.held)
       onVisibleChanged: if (!visible) area.cancelDrag()
       color: "transparent"
       WlrLayershell.namespace: "auren-mascot"
@@ -339,13 +404,14 @@ ShellRoot {
         }
         onGrabOffsetChanged: root.lastGrabOffset = grabOffset
         onMoved: (x, y) => root.moveMascot(overlay.modelData, x, y, grabOffset)
-        onDropped: root.finishDrag()
+        onDropped: { root.away = root.caught = false; root.finishDrag() }
         onTapped: (button) => {
+          if (root.caught) return                  // a click only ends the dance (letGo sends it home)
           if (button === Qt.LeftButton) root.clicked()
           else if (button === Qt.RightButton) mascot.poke()
         }
         onWheel: (wheel) => {
-          if (held || wheel.angleDelta.y === 0) return
+          if (held || root.away || wheel.angleDelta.y === 0) return
           var f = wheel.angleDelta.y > 0 ? 1.1 : 1 / 1.1
           place.size = Math.max(0.6, Math.min(2.2, place.size * f))
         }
@@ -438,7 +504,7 @@ ShellRoot {
     if (mood === "idle" && d === "heard nothing" && now - (st.since || 0) < 3) return "Didn't catch that"
     if (mood === "idle" && d === "cancelled" && now - (st.since || 0) < 2.5) return "Stopped"
     if (mood === "idle" && now < captionUntil) return lastCaption
-    if (hovered && hoverHint.shown) return mood === "off" ? "Auren is off: click to start" : "Click to talk · drag · scroll to resize"
+    if (hovered && hoverHint.shown && !away) return mood === "off" ? "Auren is off: click to start" : "Click to talk · drag · scroll to resize"
     return ""
   }
   // the control hints that bubbleText appends; shown pinned under the scrolling text
@@ -638,9 +704,11 @@ ShellRoot {
     function hide(): string { place.hidden = true; return "hidden" }
     function toggle(): string { place.hidden = !place.hidden; return place.hidden ? "hidden" : "shown" }
     function poke(): string { mascot.poke(); return "poked" }
+    function dance(): string { return root.dance() }
     function size(value: real): string { place.size = Math.max(0.6, Math.min(2.2, value)); return String(place.size) }
     function reset(): string {
       grabArea?.cancelDrag()
+      root.land()
       place.size = 1
       if (!selectedScreen) return "no screen"
       root.posX = viewportWidth - mascot.implicitWidth - 40

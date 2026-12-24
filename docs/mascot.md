@@ -55,13 +55,17 @@ After a reply it smiles (^ ^).
 - **Click** it to talk (same as Super+A); click again to send. While Auren thinks, works or speaks, a click stops it (the bubble says "Press Super+A to stop"). When Auren is off, a click starts it.
 - **Right-click** for a poke (it hops).
 - **Scroll** over it to resize.
+- **"Dance"** (or "show me your moves", `auren-ctl dance`, or Dance on the panel's Mascot page): it dances for
+  twenty seconds, across the screen and back to its place. Neri has a routine of her own: a groove, arms
+  overhead, disco, a turn over the top, a great jump and a wink; Auren and Veyra hop and sway along. A click,
+  picking it up, or anything you ask Auren ends it. On the Mac it dances on the spot.
 - **Hover**: it wakes up, looks at the pointer, and shows the hint. Anywhere else on screen, its eyes
   follow the pointer while it moves (when idle or speaking).
 
 Remote control (for the bar plugin):
 
 ```bash
-qs -p ~/.local/share/auren/mascot ipc call -- mascot toggle   # show, hide, poke, reset, state, size 1.2
+qs -p ~/.local/share/auren/mascot ipc call -- mascot toggle   # show, hide, poke, dance, reset, state, size 1.2
 systemctl --user restart auren-mascot
 ```
 
@@ -167,7 +171,9 @@ A mascot is a folder under `mascot/mascots/<name>/` with `<Name>.qml`, whose roo
 - **out:** implicitWidth/Height, padX/padTop (where its stage starts), hitbox (an Item on the stage, the
   input mask), bubbleAnchorY, accent, reach (how far it draws past its own size when pulled: on macOS its
   window leaves that room);
-- **functions:** `poke()`, `cheer()`;
+- **functions:** `poke()`, `cheer()`, `dance()`/`stopDance()`. While `dancing`, `shell.qml` puts it where
+  `dancePlace()` says. By default it hops on the beat (add `danceLean` to its lean); for moves of its own set
+  `ownDance` and draw from `beat` (40 of them) and `dw`, how much of the dance there is (0..1);
 - **for drawing:** the clock `t`, `osc(hz, phase)`, `pulse()`, `mix()`, mood weights (`wListen`, `wSway`,
   `wWork`, `wSpeak`, `wAsk`, `wSleep`, `wError`…), `lv` (smoothed loudness), `hopA`/`squashA`,
   `happy`, `blink`, `lookX/Y`, `eyeShape`, `breath`. Shared pieces: `Zzz`, `Pointer`, `Sparkle`.

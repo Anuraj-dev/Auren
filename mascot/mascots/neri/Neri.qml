@@ -15,6 +15,7 @@ import "../common"
 //   yes/no      weighs the two in her hands
 //   error       a quiet sorry: the bell low, wringing her hands, a peek up
 //   happy       a jump with both hands in the air
+//   dancing     twenty seconds of it, all over the screen (see the dance)
 //   asleep      settled under her bell, z's
 //   dragged     the jelly stretches from where you hold her, by the bell or by a tentacle; she holds on
 //               to her bell, the rest streams behind; let go and she wobbles back
@@ -33,6 +34,7 @@ MascotBase {
   padTop: 4
   implicitWidth: (16 + 2 * padX) * u
   implicitHeight: (19 + padTop + 1) * u
+  ownDance: true
   reach: 6   // pulled hard, her tentacles leave the box by 1-2 units and her sparks trail further
   hitbox: hit
   bubbleAnchorY: (mood === "thinking" || awaiting ? padTop - 3 : padTop - 0.6) * u
@@ -94,7 +96,7 @@ MascotBase {
   property string antic: ""           // wave, tug, catch
   property real anticT: 0
   function play(name) { if (off || asleep) return; antic = name; anticT = 0; s.mx = 14.6; s.my = -2.5 }
-  readonly property bool free: mood === "idle" && !awaiting && !asleep && !off && !happy && !dragging
+  readonly property bool free: mood === "idle" && !awaiting && !asleep && !off && !happy && !dragging && !dancing
   onFreeChanged: if (!free) antic = ""
   Timer {
     running: c.free && !c.drowsy
@@ -112,7 +114,7 @@ MascotBase {
   onDrowsyChanged: settle.restart()
   onHoveredChanged: settle.restart()
   onAwaitingChanged: settle.restart()
-  onOffChanged: if (off) { rest(); pose() }
+  onOffChanged: if (off) { dw = 0; rest(); pose() }
   Component.onCompleted: { rest(); pose() }
   function rest() { for (var i = 0; i < 160; i++) step(0.02) }
 
@@ -157,6 +159,7 @@ MascotBase {
   }
 
   onHappyChanged: if (happy) jump()
+  onDancingChanged: if (dancing) s.jumps = 0            // the dance has its own
   function jump() {
     s.jumpT = 0
     s.jumps = 2
@@ -168,8 +171,9 @@ MascotBase {
     var dt = Math.min(0.12, t - lastT)
     lastT = t
     // how fast she is carried across the screen, in units a second
-    s.rawX = dragging && dt > 0 ? (placeX - s.atX) / dt : 0
-    s.rawY = dragging && dt > 0 ? (placeY - s.atY) / dt : 0
+    var moved = dt > 0 && (dragging || dw > 0)
+    s.rawX = moved ? (placeX - s.atX) / dt : 0
+    s.rawY = moved ? (placeY - s.atY) / dt : 0
     s.atX = placeX; s.atY = placeY
     if (antic !== "") anticT += dt
     while (dt > 0.0005) { var d = Math.min(dt, 0.02); step(d); dt -= d }
@@ -200,7 +204,11 @@ MascotBase {
     // the grip itself, and how much of an act she makes of it; where on a tentacle, on the bell; her swing about that spot
     grab: 0, act: 1, busy: false, fromX: 0, fromY: 0, since: 0, limbT: 1, rest: 0, spot: [0, 0], swing: [0, 0],
     // where along the held tentacle the pointer is now, how far that is from its root, and how her body keeps that distance
-    limbH: 1, reach: 0, leash: [0, 0]
+    limbH: 1, reach: 0, leash: [0, 0],
+    // the dance: how far she has turned over (rad) and which way; that in bodyTilt already (degrees); how much
+    // her limbs turn with her; how far they rise with her; the last beat she heard; the moves of this moment
+    roll: 0, turns: [1, 1], rolled: 0, rr: 0, along: [0, 0], count: -1,
+    m: { x: 0, y: 0, tilt: 0, fl: 0, sw: 0, bo: 0, head: 0, lx: 0, ly: 0, open: 0, wink: 0, shine: -1, air: 0, hands: [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0]] }
   })
   // [x outwards, y, angle, elbow angle, in front] for the left then the right hand
   readonly property var gestures: [
@@ -321,11 +329,102 @@ MascotBase {
   }
   function during(span, a, b) { return ramp(span[0], span[0] + a, s.now) * (1 - ramp(span[1], span[1] + b, s.now)) }
 
+  // ---- the dance ----------------------------------------------------------------------------
+  // Forty beats; the way across the screen is MascotBase's route.
+  //    0  a groove at home, hands swapping        24  the middle of the floor: raise the roof
+  //    4  arms overhead, swaying off across it    30  swims home, turning over once more
+  //   12  disco: one hand on her hip, the other   34  crouch, and a great jump
+  //       up and down, and from 16 the other way  36  ta-da: a hand up, a wink
+  //   20  over the top in a full turn
+  function part(from, to, b) { return ramp(from - 0.35, from + 0.35, b) * (1 - ramp(to - 0.35, to + 0.35, b)) }
+  function blend(a, b, k) { return [mix(a[0], b[0], k), mix(a[1], b[1], k), mix(a[2], b[2], k), mix(a[3], b[3], k), mix(a[4], b[4], k)] }
+  function choreograph(dt) {
+    var S = s, M = S.m, b = beat, n = Math.floor(b), full = 2 * Math.PI
+    if (dw === 0) {
+      S.count = -1
+      if (S.roll !== 0) {                                // stopped halfway over: on to the nearest way up
+        var up = Math.round(S.roll / full) * full
+        S.roll = Math.abs(S.roll - up) < 0.004 ? 0 : near(S.roll, up, 7, dt)
+      }
+      S.rr = S.roll
+      return
+    }
+    var groove = part(-2, 4, b), sway = part(4, 12, b), disco = part(12, 20, b), over = part(20, 24, b), roof = part(24, 30, b), swim = part(30, 34, b)
+    var leap = part(34, 36, b), end = ramp(35.65, 36.35, b)
+    var sw = M.sw = Math.cos(Math.PI * (b + 0.12))       // left, right: she leads the beat by a hair
+    var bo = M.bo = Math.abs(Math.sin(Math.PI * (b + 0.08)))     // up between the beats, down on them
+    var high = ease(0.5 + 0.95 * Math.cos(Math.PI * (b + 0.1)))  // disco: up on even beats, across on odd ones, and it stays there
+    var right = 1 - ramp(15.6, 16.4, b), way = 2 * right - 1, lean = way * (1 - 2 * high)
+    var p = Math.max(0, Math.min(1, b - 34.9)), crouch = ramp(34.05, 34.7, b) * (1 - ramp(34.86, 35.0, b)), land = ramp(35.8, 35.95, b) * (1 - ramp(36.05, 36.7, b))
+    M.air = b > 34.6 && b < 36.1 ? 1 : 0
+
+    M.x = 0.9 * groove * sw + 0.6 * sway * sw + 0.75 * disco * lean + 0.4 * roof * sw + 0.6 * swim * sw
+    M.y = (0.35 - 1.1 * bo) * groove + (0.2 - 0.9 * bo) * sway + (0.3 - 0.8 * bo) * disco - 0.4 * over + (0.6 - 1.5 * bo) * roof - 0.3 * bo * swim
+          + 1.5 * crouch - 4.2 * 4 * p * (1 - p) + 0.9 * land + 0.2 * end * (1 - 1.6 * bo)
+    M.tilt = 9 * groove * sw + 8 * sway * sw + 8 * disco * lean + 4 * roof * sw + 6 * swim * sw - 9 * end * (1 - land)
+    M.fl = 0.7 * (1 - 2 * bo) * (groove + sway + disco + swim) + 1.0 * (1 - 2 * bo) * roof + 0.5 * over + 0.9 * crouch - 1.1 * ramp(0, 0.15, p) * (1 - ramp(0.4, 0.8, p)) + 0.9 * land + 0.25 * end * (1 - 2 * bo)
+    M.head = 6 * sw * (1 - disco - end) + 7 * disco * lean - 5 * end
+    M.lx = mix(Math.max(-0.7, Math.min(0.7, S.wx * 0.025)), way * mix(-0.55, 0.85, high), disco) * (1 - end)
+    M.ly = mix(-0.1, mix(0.55, -0.85, high), disco) - 0.5 * roof * (1 - bo) + 0.4 * crouch
+    M.open = disco + end + crouch                        // else her eyes are shut with joy
+    M.wink = ramp(37.1, 37.3, b) * (1 - ramp(38.0, 38.25, b))
+    M.shine = b > 36.3 && b < 38.8 ? (b - 36.3) * 0.66 : -1
+
+    // -- over the top: the way she is going, once around; and once more on the way home
+    if (dancing) {
+      if (b < 20.3) S.turns[0] = S.wx < 0 ? -1 : 1
+      if (b < 30.5) S.turns[1] = -S.turns[0]
+      S.roll = full * (S.turns[0] * ramp(20.3, 23.7, b) + S.turns[1] * ramp(30.5, 33.5, b))
+    }
+    else S.roll = near(S.roll, Math.round(S.roll / full) * full, 7, dt)
+    S.rr = S.roll + 0.6 * dw * (bodyTilt - S.rolled) * 0.0174533
+
+    // -- the hands: [x outwards, y, angle, elbow angle, in front]
+    for (var h = 0; h < 2; h++) {
+      var R = h === 1, sd = R ? 1 : -1, a = [0, 0, 0, 0, 0, 0]
+      var swap = ease(0.5 + 0.6 * sd * sw), late = Math.cos(Math.PI * (b + (R ? 0.12 : -0.06)))     // the left one a touch behind: a wave through both
+      if (groove > 0) lay(a, groove, blend([4.9, 13.3, 40, 45, 0], [6.8, 8.8, 135, 66, 1], swap))
+      if (sway > 0) lay(a, sway, blend([6.0 + 1.5 * sd * late, 3.4 + 0.5 * Math.abs(late), 172 - 24 * sd * late, 82, 1],
+                                       blend([7.2, 9.4, 112, 66, 1], [6.4, 2.8, 174, 84, 1], swap), ramp(7.6, 8.4, b)))
+      if (disco > 0) {                                     // out and around her: straight up would be through her face
+        var on = R ? right : 1 - right, point = blend([-1.8, 13.4, -50, 40, 1], [7.4, 2.6, 162, 84, 1], high)
+        point[0] += 4.6 * Math.sin(Math.PI * high)
+        point = blend([3.9, 12.4, -95, 62, 1], point, on)
+        point[0] += 1.6 * Math.sin(Math.PI * on)
+        lay(a, disco, point)
+      }
+      if (over > 0) lay(a, over, [7.1 + 0.3 * sw * sd, 7.6 + 0.6 * late, 125 + 14 * late, 68, 1])
+      if (roof > 0) lay(a, roof, blend([5.2, 5.8, 150, 82, 1], [5.9, 1.7, 178, 84, 1], ease(1.15 - 1.5 * bo)))
+      if (swim > 0) {
+        var f = Math.PI * b + (R ? 0 : Math.PI)
+        lay(a, swim, [6.8 + 1.0 * Math.cos(f), 8 + 4.2 * Math.sin(f), 110 - 60 * Math.sin(f), 66, 1])
+      }
+      if (leap > 0) lay(a, leap, blend([5.6, 14.0, 60, 40, 0], [6.8, 2.4, 176, 84, 1], ramp(34.8, 35.05, b)))
+      if (end > 0) lay(a, end, R ? [6.5 + 0.2 * sw, 2.5, 172 + 6 * sw, 84, 1] : [3.9, 12.4, -95, 62, 1])
+      for (var j = 0; j < 5; j++) M.hands[h][j] = a[j] / Math.max(0.001, a[5])
+    }
+
+    // -- on each beat: a nod, a kick of her tentacles, sparks where they belong
+    if (dancing && n !== S.count) {
+      S.count = n
+      S.nodV += n === 36 ? 5 : 2.6
+      var k = n % 2 ? 1 : -1
+      for (var i = 0; i < 3; i++) { S.tail[i][2] += k * (i === 1 ? 9 : 15); S.tail[i][3] -= i - 1 === k ? 16 : 5 }
+      var hand = S.hand[n < 16 ? 1 : 0]
+      if (n >= 12 && n < 20 && n % 2 === 0) burst(hand[0], hand[1], 4, 4)
+      if (n === 35 || n === 36) burst(8, n === 35 ? 13 : 15, 7, 8)
+      if (n === 37) burst(S.hand[1][0], S.hand[1][1], 7, 6)
+    }
+  }
+  function lay(a, w, h) { put(a, w, h[0], h[1], h[2], h[3], h[4]) }
+
   // ---- one step -----------------------------------------------------------------------------
   function step(dt) {
     var S = s, now = (S.now += dt), sl = off ? 1 : wSleep
     var A = anticT, an = antic
     var hw = S.happyW = near(S.happyW, happy ? 1 : 0, happy ? 14 : 7, dt)
+    var D = dw, M = S.m                                  // the dance: how much, and its moves
+    choreograph(dt)
 
     // -- carried by the pointer: her parts have weight, so each stays behind and springs after her.
     //    They feel a tamed speed (never above 46 units a second), or a flick would tear her apart.
@@ -334,7 +433,7 @@ MascotBase {
     if (dragging) S.act = Math.max(S.act, ramp(3, 7, Math.hypot(placeX - S.fromX, placeY - S.fromY)), ramp(1.2, 1.7, now - S.since))
     var held = S.held = near(S.held, dragging ? S.act : 0, dragging ? 18 : 7, dt), loose = 1 - held, carried = dragging && S.act > 0.5
     S.wx = near(S.wx, S.rawX, 38, dt); S.wy = near(S.wy, S.rawY, 38, dt)
-    var fast = Math.hypot(S.wx, S.wy), tame = 46 / (46 + fast)
+    var fast = Math.hypot(S.wx, S.wy), tame = 46 / (46 + fast) * (1 - 0.45 * D)     // dancing, she goes there herself: less of it drags
     var cx = S.cx = S.wx * tame, cy = S.cy = S.wy * tame, P = S.pull
     P[0] -= cx * dt; P[1] -= cy * dt
     spring(P, 0, 0, dragging ? 13 : 12, dragging ? 0.5 : 0.28, dt)
@@ -357,7 +456,7 @@ MascotBase {
     var dz = drowsy && !hovered && !asleep && !off ? 1 : 0
 
     // -- swimming: a quick pinch, a slow opening; she rises on the pinch and sinks after it
-    var calm = Math.max(0, 1 - typing - hear * 0.7 - sorry * 0.8) * (1 - 0.8 * held)
+    var calm = Math.max(0, 1 - typing - hear * 0.7 - sorry * 0.8) * (1 - 0.8 * held) * (1 - D)
     S.swim = (S.swim + dt * (sl > 0.5 ? 0.2 : dz ? 0.2 : 0.31)) % 1
     var q = S.swim
     var pinch = sl > 0.5 ? 0.35 * Math.sin(q * 6.283) : q < 0.13 ? -ease(q / 0.13) : -Math.exp(-(q - 0.13) * 6) + 0.28 * ramp(0.3, 0.75, q) * (1 - ramp(0.85, 1, q))
@@ -411,45 +510,49 @@ MascotBase {
 
     // -- the body
     var bx = (-0.9 + 0.8 * S.loud + 0.3 * Math.sin(now * 1.3)) * hear + 0.4 * think * Math.sin(now * 0.9) + 0.35 * ask * sway + talk * 0.35 * Math.sin(now * 1.7) - 1.1 * mouseW + 0.18 * Math.sin(now * 0.8) * calm
-             + typing * (0.55 * S.lean * (1 - musing) - 0.5 * wind) - 0.5 * slip
-    var by = rise * amp + jy - typing * (0.35 + 0.35 * musing + 1.0 * wind + 0.5 * slip - 0.25 * rush) + 0.8 * sorry + 1.3 * sl + 0.5 * dz - 0.25 * hear - 0.5 * eureka - 0.3 * talk * S.loud - 0.4 * wave + 0.25 * tugs
+             + typing * (0.55 * S.lean * (1 - musing) - 0.5 * wind) - 0.5 * slip + D * M.x
+    var by = rise * amp + jy - typing * (0.35 + 0.35 * musing + 1.0 * wind + 0.5 * slip - 0.25 * rush) + 0.8 * sorry + 1.3 * sl + 0.5 * dz - 0.25 * hear - 0.5 * eureka - 0.3 * talk * S.loud - 0.4 * wave + 0.25 * tugs + D * M.y
     var tilt = (5.5 + 5 * S.loud + 1.5 * Math.sin(now * 1.3 - 0.7)) * hear + 3.0 * think * Math.sin(now * 0.9 - 0.5) + 6 * ask * sway + 2.6 * talk * Math.sin(now * 1.7 - 0.6) - 3 * sorry
                + 5 * hw * Math.sin(now * 11) - 5 * wave + 4 * mouseW * (pointX - 13) / 3 + 1.6 * calm * Math.sin(now * 0.8 - 0.7) + typing * (2.2 * S.lean * (1 - musing) - 5 * wind) - 4 * musing + 4 * dz * nodOff
-               + Math.max(-34, Math.min(34, P[0] * (dragging && S.limb >= 0 ? 9 : -12))) - 13 * side * held * (1 - 0.8 * stream) + 2.5 * held * (1 - stream) * Math.sin(now * 5)
-    var B = S.body, V = S.bodyV, w = S.jumps > 0 ? 32 : 9
-    V[0] += ((bx - B[0]) * 81 - 11 * V[0]) * dt; B[0] += V[0] * dt
-    V[1] += ((by - B[1]) * w * w - 2 * (w > 9 ? 1 : 0.62) * w * V[1]) * dt; B[1] += V[1] * dt
+               + Math.max(-34, Math.min(34, P[0] * (dragging && S.limb >= 0 ? 9 : -12))) - 13 * side * held * (1 - 0.8 * stream) + 2.5 * held * (1 - stream) * Math.sin(now * 5) + D * M.tilt
+    var B = S.body, V = S.bodyV, w = S.jumps > 0 || D * M.air > 0.5 ? 32 : mix(9, 24, D), wx = mix(9, 14, D)
+    V[0] += ((bx - B[0]) * wx * wx - 11 / 9 * wx * V[0]) * dt; B[0] += V[0] * dt
+    V[1] += ((by - B[1]) * w * w - 2 * (w === 32 ? 1 : mix(0.62, 0.8, D)) * w * V[1]) * dt; B[1] += V[1] * dt
     var X = B[0], own = S.jumps > 0 ? 0 : 1, Y = B[1] - hopA * 0.9 * own
     S.vx = near(S.vx, (X - S.lastX) / dt, 30, dt); S.vy = near(S.vy, (Y - S.lastY) / dt, 30, dt)
     S.lastX = X; S.lastY = Y
+    S.along[0] = 0.8 * D * X; S.along[1] = 0.8 * D * Y    // her hands go up and down with her
     var ra = bodyTilt * 0.0174533, G = S.grip, W = S.swing
     W[0] = lever * (G[0] - G[0] * Math.cos(ra) + G[1] * Math.sin(ra)); W[1] = lever * (G[1] - G[0] * Math.sin(ra) - G[1] * Math.cos(ra))
     X += P[0] + W[0]; Y += P[1] + W[1]
     leash(X, Y, dt)
     X += S.leash[0]; Y += S.leash[1]
     bodyX = X; bodyY = Y
-    S.tiltV += ((tilt - bodyTilt) * 70 - 10 * S.tiltV) * dt; bodyTilt += S.tiltV * dt
+    var lies = bodyTilt - S.rolled                       // the tilt springs; a turn over the top is added to it
+    S.rolled = S.roll * 57.29578
+    S.tiltV += ((tilt - lies) * 70 - 10 * S.tiltV) * dt; bodyTilt = lies + S.tiltV * dt + S.rolled
     stretch = near(stretch, Math.max(-0.12, Math.min(0.12, -S.vy * 0.008)) - 0.15 * squashA * own, 24, dt)
 
     // -- the bell follows late: its hem trails, opens as she falls, pinches as she pushes
     spring(S.hem, Math.max(-2.2, Math.min(2.2, -S.vx * 0.10 - S.tiltV * 0.012 - cx * 0.055)), Math.max(-1.8, Math.min(1.8, -S.vy * 0.085 - cy * 0.045)) + 0.5 * sorry + 0.35 * sl - 0.35 * eureka, 13, 0.42, dt)
     hemX = S.hem[0]; hemY = S.hem[1]
     holdJelly(dt)
-    spring(S.fl, pinch * amp * 0.85 + jf - 0.55 * sorry - 0.15 * sl + 0.25 * hear * L + 0.35 * talk * L + 0.6 * tugs + 0.4 * eureka + 0.6 * squashA * own + Math.max(-0.7, Math.min(1, cy * 0.028)) + 0.15 * held - 0.6 * wind + 0.35 * slip + 0.3 * rush * Math.sin(now * 11.9), bellTiltFor(hear, think, ask, sway, now) - 5 * tugs, 17, 0.5, dt)
+    spring(S.fl, pinch * amp * 0.85 + jf - 0.55 * sorry - 0.15 * sl + 0.25 * hear * L + 0.35 * talk * L + 0.6 * tugs + 0.4 * eureka + 0.6 * squashA * own + Math.max(-0.7, Math.min(1, cy * 0.028)) + 0.15 * held - 0.6 * wind + 0.35 * slip + 0.3 * rush * Math.sin(now * 11.9) + D * M.fl, bellTiltFor(hear, think, ask, sway, now) - 5 * tugs - 6 * D * M.sw, 17, 0.5, dt)
     flare = S.fl[0]; bellTilt = S.fl[1]
     liftR = near(liftR, 1.75 * hear + 0.25 * tug, 8, dt)
     liftL = near(liftL, -0.25 * hear + 0.25 * tug, 8, dt)
-    bellY = near(bellY, 0.75 * sorry + 0.95 * sl + 0.35 * dz - 0.5 * peekUp - 0.8 * tugs - 0.35 * hw - 0.25 * ask, 9, dt)
+    bellY = near(bellY, 0.75 * sorry + 0.95 * sl + 0.35 * dz - 0.5 * peekUp - 0.8 * tugs - 0.35 * hw - 0.25 * ask - 0.35 * D * M.bo, 9, dt)
     ripple = 0.10 + 0.05 * calm + 0.16 * hear * L + 0.12 * talk * L - 0.05 * sl
-    light = near(light, off ? 0 : 0.18 + 0.12 * Math.max(0, -pinch) * amp + (hear + talk) * L * 0.6 + think * (0.25 + 0.25 * Math.sin(now * 3)) + 0.3 * eureka + 0.4 * hw - 0.12 * sl - 0.1 * sorry + typing * (0.15 + 0.25 * rush + 0.45 * peekUp), 14, dt)
-    handLight = near(handLight, off ? 0 : 0.2 + 0.55 * typing + 0.6 * talk * L + 0.8 * hw + 0.6 * eureka + 0.5 * ask + 0.3 * mouseW - 0.2 * sl, 10, dt)
-    rim = eureka > 0.02 ? ((now % 6.4) - 4.6) * 1.1 : think > 0.3 ? (now * 0.45 % 1.6) : -1
+    light = near(light, off ? 0 : 0.18 + 0.12 * Math.max(0, -pinch) * amp + (hear + talk) * L * 0.6 + think * (0.25 + 0.25 * Math.sin(now * 3)) + 0.3 * eureka + 0.4 * hw - 0.12 * sl - 0.1 * sorry + typing * (0.15 + 0.25 * rush + 0.45 * peekUp) + D * (0.15 + 0.35 * (1 - M.bo)), 14, dt)
+    handLight = near(handLight, off ? 0 : 0.2 + 0.55 * typing + 0.6 * talk * L + 0.8 * hw + 0.6 * eureka + 0.5 * ask + 0.3 * mouseW - 0.2 * sl + 0.75 * D, 10, dt)
+    rim = D > 0.3 ? M.shine : eureka > 0.02 ? ((now % 6.4) - 4.6) * 1.1 : think > 0.3 ? (now * 0.45 % 1.6) : -1
 
     // -- the head and face
     S.nodV += (-S.nod * 160 - 13 * S.nodV) * dt; S.nod += S.nodV * dt
     var lx = lookX, ly = lookY, seek = followPointer ? 1 : 0
     if (!seek) {
-      if (typing > 0.3) {
+      if (D > 0.3) { lx = M.lx; ly = M.ly }
+      else if (typing > 0.3) {
         lx = mix(S.lean * (0.8 - 0.5 * rush), 0.8, wind) * (1 - peekUp) ; ly = mix(mix(0.95, 0.55, wind), -0.25, peekUp)
         lx = mix(mix(lx, -0.45, musing), 0.55, slip); ly = mix(mix(ly, -0.9, musing), 0.8, slip)
       } else if (mouseW > 0.3) { lx = (pointX - 8.5) / 5; ly = (pointY - 8) / 5 }
@@ -469,20 +572,20 @@ MascotBase {
     var J = S.jelly, face = 0.55 * Math.exp(-(S.grip[0] * S.grip[0] + S.grip[1] * S.grip[1]) / 14)     // held by the face, it comes along
     headX = turnX * 0.5 - S.vx * 0.012 + Math.max(-0.6, Math.min(0.6, -cx * 0.014)) + J[0] * face
     headY = turnY * 0.38 - S.vy * 0.016 + 0.32 * typing - 0.12 * sl + 0.7 * nodOff + Math.max(-0.4, Math.min(0.4, -cy * 0.01)) + J[1] * face
-    headRoll = near(headRoll, 5 * hear + 5 * ask * sway - 4 * sorry + 4 * sl + 2.5 * think - 4 * wave + 5 * nodOff + typing * (2.5 * S.lean * (1 - musing) - 3 * musing + 4 * wind + 5 * peekUp), 7, dt)
+    headRoll = near(headRoll, 5 * hear + 5 * ask * sway - 4 * sorry + 4 * sl + 2.5 * think - 4 * wave + 5 * nodOff + typing * (2.5 * S.lean * (1 - musing) - 3 * musing + 4 * wind + 5 * peekUp) + D * M.head, mix(7, 12, D), dt)
 
     var lid = off || asleep ? 0 : dz ? 0.5 - 0.42 * nodOff : 1 - typing * (0.16 + 0.2 * wind + 0.1 * rush - 0.2 * slip) * (1 - peekUp) * (1 - musing) - 0.10 * think * (1 - eureka)
     lid *= 1 - blink
     lidL = near(lidL, lid, blink > 0 ? 60 : 14, dt)
-    lidR = near(lidR, lid * (1 - 0.16 * think * (1 - eureka)), blink > 0 ? 60 : 14, dt)
+    lidR = near(lidR, lid * (1 - 0.16 * think * (1 - eureka)) * (1 - D * M.wink), blink > 0 ? 60 : mix(14, 24, D), dt)
     wideE = near(wideE, hear * 0.8 + eureka + 0.18 * hopA + (an === "catch" && A < 2.6 ? 0.6 : 0) + 0.5 * peekUp + 0.8 * held + 1.0 * slip, 14, dt)
-    happyE = near(happyE, Math.max(happy || glad || delighted ? 1 : 0, wave > 0.6 ? 1 : 0, an === "catch" && A > 2.7 && A < 3.5 ? 1 : 0), 20, dt)
+    happyE = near(happyE, Math.max(happy || glad || delighted || D > 0.3 && M.open < 0.5 ? 1 : 0, wave > 0.6 ? 1 : 0, an === "catch" && A > 2.7 && A < 3.5 ? 1 : 0), 20, dt)
     sadE = near(sadE, sorry, 10, dt)
-    var mo = talk * jaw + 0.75 * hw + 0.5 * eureka + 0.4 * (an === "catch" && A > 1.1 && A < 2.7 ? 1 : 0) + 0.45 * wave + held * (0.35 + 0.5 * S.whee) * (1 - wSpeak) + 0.6 * glad + 0.45 * slip + 0.35 * rush + 0.55 * peekUp
+    var mo = talk * jaw + 0.75 * hw + 0.5 * eureka + 0.4 * (an === "catch" && A > 1.1 && A < 2.7 ? 1 : 0) + 0.45 * wave + held * (0.35 + 0.5 * S.whee) * (1 - wSpeak) + 0.6 * glad + 0.45 * slip + 0.35 * rush + 0.55 * peekUp + D * (0.3 + 0.35 * M.bo)
     S.mouth = near(S.mouth, mo, talk > 0.3 ? 45 : 28, dt); mouthO = S.mouth      // quick enough to shut between syllables
-    mouthW = near(mouthW, hw > 0.4 || wave > 0.4 || glad || delighted ? 0.95 : talk > 0.3 ? lips : held > 0.5 ? 0.3 : think > 0.3 ? 0.3 : hear > 0.3 ? 0.35 : eureka > 0.3 || an === "catch" && A < 2.7 ? 0.25 : typing > 0.3 ? (peekUp > 0.4 || rush > 0.4 ? 0.8 : slip > 0.4 || wind > 0.4 ? 0.22 : 0.4) : sl > 0.5 ? 0.25 : 0.55, 16, dt)
+    mouthW = near(mouthW, D > 0.4 || hw > 0.4 || wave > 0.4 || glad || delighted ? 0.95 : talk > 0.3 ? lips : held > 0.5 ? 0.3 : think > 0.3 ? 0.3 : hear > 0.3 ? 0.35 : eureka > 0.3 || an === "catch" && A < 2.7 ? 0.25 : typing > 0.3 ? (peekUp > 0.4 || rush > 0.4 ? 0.8 : slip > 0.4 || wind > 0.4 ? 0.22 : 0.4) : sl > 0.5 ? 0.25 : 0.55, 16, dt)
     smile = near(smile, -1.1 * sorry + (1 - sorry) * (think > 0.3 ? 0.1 + 0.8 * eureka : ask > 0.3 ? 0.5 : typing > 0.3 ? 0.35 + 0.65 * Math.max(peekUp, rush) - 0.5 * slip - 0.25 * wind : 0.9), 12, dt)
-    blush = near(blush, off ? 0 : 0.55 + 0.45 * hw + 0.3 * wave + 0.25 * sl - 0.2 * think + 0.35 * typing * peekUp, 6, dt)
+    blush = near(blush, off ? 0 : 0.55 + 0.45 * hw + 0.3 * wave + 0.25 * sl - 0.2 * think + 0.35 * typing * peekUp + 0.4 * D, 6, dt)
 
     // -- the mouse pointer: she carries it from place to place and clicks
     if (mouseW > 0.02) {
@@ -500,7 +603,7 @@ MascotBase {
     }
 
     // -- where the hands want to be: every mood says, weighted
-    var idleW = Math.max(0, 1 - typing - mouseW * wWork - hear - think - ask - talk - sorry - sl - hw - held - Math.max(wave, tug, grab))
+    var idleW = Math.max(0, 1 - typing - mouseW * wWork - hear - think - ask - talk - sorry - sl - hw - held - D - Math.max(wave, tug, grab))
     var f1 = Math.sin(now * 1.15), f2 = Math.sin(now * 1.15 - 1.9)
     for (var h = 0; h < 2; h++) {
       var R = h === 1, a = [0, 0, 0, 0, 0, 0]
@@ -540,6 +643,7 @@ MascotBase {
         put(a, held - hold, 5.6, 13.2, 40, 40, 0)
       }
       if (grab > 0.01) R ? put(a, grab, S.mx - 8 + 0.1, S.my + 0.5, 150, 62, 1) : put(a, grab, 3.8, 14.2, 20, 30, 0)
+      if (D > 0) lay(a, D, M.hands[h])
       solve(h, a, R ? 1 : -1, typing, hold, dt)
     }
 
@@ -574,16 +678,20 @@ MascotBase {
         var kick = held * (1 - stream) * Math.sin(now * 8.5 + i * 2.1)
         tx3 += 1.0 * kick; ty3 -= 0.5 * held * (1 - stream) * (1 + Math.cos(now * 8.5 + i * 2.1)); ta += 28 * kick
       }
+      if (S.rr !== 0) {                                   // dancing: they turn with her
+        var ox = tx3 - 8 - X, oy = ty3 - 8 - Y, cs = Math.cos(S.rr), sn = Math.sin(S.rr)
+        tx3 = 8 + X + ox * cs - oy * sn; ty3 = 8 + Y + ox * sn + oy * cs
+      }
       var tl = S.tail[i]
       // The long axis resists compression. Let the outer two fan on a dive.
       var drag = 1.5 - 0.10 * Math.abs(e)
       tl[0] -= S.cx * drag * dt
       tl[1] -= S.cy * 0.66 * dt
       tx3 += e * 1.6 * ramp(5, 28, S.cy)
-      spring(tl, tx3, ty3, i === 1 ? 8.5 - 0.5 * stream : mix(8.5 + (i ? 0.4 : 0.9) * stream, 42, rush), mix(0.45, 0.8, i === 1 ? 0 : rush), dt)
-      ta *= 0.0174533
+      spring(tl, tx3, ty3, 5 * D + (i === 1 ? 8.5 - 0.5 * stream : mix(8.5 + (i ? 0.4 : 0.9) * stream, 42, rush)), mix(0.45, 0.8, i === 1 ? 0 : rush), dt)
+      ta = ta * 0.0174533 - S.rr
       if (S.limb === 2 + i) { if (dragging) pin(tl, dt); ta = mix(ta, heldAngle(2 + i, tl), S.grab) }
-      curve(2 + i, 8 + e * 1.7, 9.4, tl[0], tl[1], ta, e * 0.25 + (typing + sl) * e * 0.55, i === 1 ? 8.0 : 7.2, i === 1 ? 9 : mix(9, 26, rush), dt)
+      curve(2 + i, 8 + e * 1.7, 9.4, tl[0], tl[1], ta, e * 0.25 + (typing + sl) * e * 0.55 - S.rr, i === 1 ? 8.0 : 7.2, 5 * D + (i === 1 ? 9 : mix(9, 26, rush)), dt)
       if (i !== 1) S.also[i ? 1 : 0] = rush
     }
 
@@ -606,9 +714,13 @@ MascotBase {
       S.trailAt = now + 0.045
       emit(8 + X + (Math.random() - 0.5) * 7, 10 + Y + Math.random() * 4, 0, 0.6, 0.55 + Math.random() * 0.35, 0.8 + Math.random() * 0.8)
     }
+    if (dancing && fast > 20 && now > S.trailAt) {
+      S.trailAt = now + 0.09
+      emit(8 + X + (Math.random() - 0.5) * 6, 11 + Y + Math.random() * 4, 0, 0.6, 0.7 + Math.random() * 0.4, 0.8 + Math.random() * 0.8)
+    }
     weigh = sway
     cover = 0.3 + 0.27 * typing * (1 - wind)
-    sway3 = near(sway3, 1 - 0.6 * typing - 0.5 * sl - 0.4 * sorry + 0.6 * hw, 6, dt)
+    sway3 = near(sway3, 1 - 0.6 * typing - 0.5 * sl - 0.4 * sorry + 0.6 * hw + 0.4 * D, 6, dt)
     orbit = now * 1.5
   }
   property real catchW: 0
@@ -685,17 +797,17 @@ MascotBase {
   // A hand: spring its tip to where the moods want it, then lay the arm to it.
   function solve(h, a, side, typing, hold, dt) {
     var S = s, n = 1 / Math.max(0.001, a[5]), v = S.hand[h]
-    var gx = side * a[0] * n, gy = a[1] * n - 8, r = bodyTilt * 0.0174533 * s.held
+    var gx = side * a[0] * n, gy = a[1] * n - 8, r = mix(s.rr, bodyTilt * 0.0174533, s.held)
     var mine = S.limb === h ? S.grab : 0, free = 1 - mine
     carry(v, 1.3 * (1 - hold * free), dt)
-    spring(v, mix(8 + gx * Math.cos(r) - gy * Math.sin(r) + S.pull[0] + S.swing[0] + S.leash[0], grabX, mine), mix(8 + gx * Math.sin(r) + gy * Math.cos(r) + S.pull[1] + S.swing[1] + S.leash[1], grabY + S.rest, mine),
-           mix(mix(mix(15, 44, typing), 26, hold), 9, mine), mix(0.56, 0.8, typing), dt)
+    spring(v, mix(8 + gx * Math.cos(r) - gy * Math.sin(r) + S.pull[0] + S.swing[0] + S.leash[0] + S.along[0], grabX, mine), mix(8 + gx * Math.sin(r) + gy * Math.cos(r) + S.pull[1] + S.swing[1] + S.leash[1] + S.along[1], grabY + S.rest, mine),
+           mix(mix(mix(mix(15, 22, dw), 44, typing), 26, hold), 9, mine), mix(0.56, 0.8, typing), dt)
     if (dragging && S.limb === h) pin(v, dt)
     S.front[h] = near(S.front[h], a[4] * n > 0.45 ? 1 : 0, 16, dt)
-    var out = mix(a[3] * n, 26, mine), ang = side * a[2] * n * 0.0174533
+    var out = mix(a[3] * n, 26, mine), ang = side * a[2] * n * 0.0174533 - s.rr
     if (mine > 0.01) ang = mix(ang, heldAngle(h, v), mine)
     var up = ramp(55, 80, out)                       // a raised arm starts higher, at her side
-    curve(h, 8 + side * (2.5 + 1.3 * up), 9.3 - 0.6 * up, v[0], v[1], ang, side * out * 0.0174533, 7.4, mix(17, 28, typing), dt)
+    curve(h, 8 + side * (2.5 + 1.3 * up), 9.3 - 0.6 * up, v[0], v[1], ang, side * out * 0.0174533 - s.rr, 7.4, mix(17, 28, typing) + 4 * dw, dt)
   }
   // Lay a tentacle of a given length from its root (on the body) to its tip; the middle follows late.
   function curve(i, rx, ry, tx, ty, tipA, outA, len, w, dt) {

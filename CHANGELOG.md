@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **Your mascot dances.** Say "dance" (or `auren-ctl dance`, or Dance on the panel's Mascot page) and it takes the
+  screen for twenty seconds, then goes back to its place. Neri has a routine of her own: arms overhead, disco, a
+  turn over the top, a big jump and a wink. Click it, or ask Auren something, and it stops.
+
 ### Changed
 
 - **The mascots' lips follow the words.** The mouth takes the shape of the sound being made: open for "ah", wide
