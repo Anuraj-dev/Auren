@@ -283,10 +283,12 @@ ShellRoot {
   // `auren-ctl dance`, or "dance" said to it: the daemon notes when it was asked in state.json, and it starts
   // once Auren is done talking.
   property real danced: 0
+  property bool encore: false        // asked again in the middle of a dance: it goes once more when this one is over
   function danceIfAsked() {
     var asked = st.dance || 0
     if (!asked || asked === danced || Date.now() / 1000 - asked > 30) return
-    if (dance() === "dancing") danced = asked
+    if (dancing) { encore = true; danced = asked }
+    else if (dance() === "dancing") danced = asked
   }
   onStChanged: Qt.callLater(root.danceIfAsked)
 
@@ -305,7 +307,12 @@ ShellRoot {
   }
   onDancingChanged: {
     quietSince = Date.now() / 1000
-    if (!dancing) { goHome(); return }
+    if (!dancing) {
+      goHome()
+      if (encore && mascot.danceT >= 20) Qt.callLater(root.dance)      // not when it was stopped
+      encore = false
+      return
+    }
     glide.stop()
     if (!away) { homeX = posX; homeY = posY; away = true }
   }
@@ -777,6 +784,6 @@ ShellRoot {
       root.finishDrag()
       return "reset"
     }
-    function state(): string { return JSON.stringify({ hidden: place.hidden, size: place.size, x: root.posX, y: root.posY, mood: mascot.mood, mascot: root.kind, cry: cries.clip || undefined }) }
+    function state(): string { return JSON.stringify({ hidden: place.hidden, size: place.size, x: root.posX, y: root.posY, mood: mascot.mood, mascot: root.kind, dancing: root.dancing, cry: cries.clip || undefined }) }
   }
 }

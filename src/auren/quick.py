@@ -49,7 +49,10 @@ _MEDIA = (
     (re.compile(r"previous (?:song|track)"), "previous"),
 )
 _DANCE = re.compile(r"(?:dance|start dancing|(?:do|show (?:me|us)) (?:a|a little|your|your little) dance|"
-                    r"show (?:me|us) your (?:dance )?moves|let me see you dance)(?: for (?:me|us))?")
+                    r"show (?:me|us) your (?:dance )?moves|let me see you dance|"
+                    r"dance (?:again|(?:some |once |one )?more|one more time)|keep dancing|"
+                    r"(?:(?:do|show (?:me|us)) )?(?:another|one more) dance|"
+                    r"make (?:it|the mascot|your mascot|neri|veyra) dance(?: again)?)(?: for (?:me|us))?")
 _SAID = {"pause": "Paused.", "play": "Playing.", "next": "Next one.", "previous": "Previous one."}
 
 

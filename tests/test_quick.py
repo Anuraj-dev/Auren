@@ -573,13 +573,14 @@ def test_typed_and_phone_requests_are_done_too(tmp_path, desk):
 # --- "dance" goes to the mascot ------------------------------------------------------------------------
 
 @pytest.mark.parametrize("text", ["dance", "Dance!", "Hey Auren, can you dance for me?", "do a little dance please",
-                                  "Show me your moves.", "let me see you dance"])
+                                  "Show me your moves.", "let me see you dance", "Another dance", "So dance again please",
+                                  "Can you dance more?", "one more dance", "Can you make it dance?", "keep dancing"])
 def test_a_request_to_dance(text):
     assert quick.is_dance(text) and quick.match(text) is None
 
 
 @pytest.mark.parametrize("text", ["", "play dance music", "dance music", "search for dance classes", "how do I dance",
-                                  "dance and close the browser", "don't dance", 'type "dance"'])
+                                  "dance and close the browser", "don't dance", "stop dancing", 'type "dance"'])
 def test_anything_longer_goes_to_the_brain(text):
     assert not quick.is_dance(text)
 
@@ -596,6 +597,32 @@ def test_dance_asks_the_mascot_without_the_brain(tmp_path, desk, monkeypatch, on
     d = _without_brain(tmp_path, scenario)
     assert d.said == [reply] and d.history[0]["brain"] == "none" and bool(d._dance) == on_screen
     assert d.told == ("dancing" if on_screen else "the mascot isn't on screen")
+
+
+@pytest.mark.parametrize("on_screen", [True, False])
+def test_the_brain_can_make_it_dance_however_it_is_asked(tmp_path, desk, monkeypatch, on_screen):
+    monkeypatch.setattr(daemon.notice, "mascot_on_screen", lambda: on_screen)
+
+    async def scenario(d):
+        d.tools.dance = d._ask_dance                                # as Daemon.__init__ does
+        assert "dance" in d.tools.offered()
+        d.told = "".join(map(str, d.tools.call(SESSION, "dance", {})))
+
+    d = _run(tmp_path, scenario)
+    assert bool(d._dance) == on_screen and d.told.startswith("error:") != on_screen
+
+
+def test_the_daemon_gives_its_brain_the_dance(monkeypatch):
+    monkeypatch.setattr(daemon, "Profile", lambda: None)
+    monkeypatch.setattr(daemon, "vocabulary", lambda profile: [])
+    monkeypatch.setattr(daemon.notice, "mascot_on_screen", lambda: True)
+    d = daemon.Daemon(speak=False)
+    d.tools.call(SESSION, "dance", {})
+    assert "dance" in d.tools.offered() and d._dance
+
+
+def test_without_a_daemon_no_dance_is_offered(tmp_path):
+    assert "dance" not in tools.Runtime(tmp_path / "tools.sock").offered()
 
 
 def test_something_shared_from_the_phone_never_makes_it_dance(tmp_path, desk, monkeypatch):
