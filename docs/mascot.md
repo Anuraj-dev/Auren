@@ -10,7 +10,7 @@ Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 | Runs as | `auren-mascot.service`, a systemd user service: `qs -n -p ~/.local/share/auren/mascot` |
 | Reads | `$XDG_RUNTIME_DIR/auren/state.json` (state, live transcript, activity, caption, yes/no question), `$XDG_RUNTIME_DIR/auren/level` (mic or voice loudness and the voice's mouth shape, 20-25/s) |
 | Remembers | `~/.local/state/auren/mascot.json` (monitor, position, size, visibility) |
-| Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel) |
+| Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel), `neriVoice` bubble (or mochi, pip, off), `neriVolume` 0.6 |
 
 ## The characters
 
@@ -54,6 +54,10 @@ After a reply it smiles (^ ^).
 - **Drag** to move it anywhere; the place is remembered.
 - **Click** it to talk (same as Super+A); click again to send. While Auren thinks, works or speaks, a click stops it (the bubble says "Press Super+A to stop"). When Auren is off, a click starts it.
 - **Right-click** for a poke (it hops).
+- **Neri makes little sounds** (Linux only for now): when you pick her up, carry her, put her down or poke her, now
+  and then while she works, and when she is done, has a question or something went wrong. She has three voices,
+  Mochi, Bubble and Pip: choose one, set the loudness or turn them off on the panel's Mascot page. She is silent
+  while Auren listens or talks, and a request from your phone makes no sound at the desk.
 - **Scroll** over it to resize.
 - **"Dance"** (or "show me your moves", `auren-ctl dance`, or Dance on the panel's Mascot page): it dances for
   twenty seconds, across the screen and back to its place. Neri has a routine of her own: a groove, arms
@@ -65,7 +69,7 @@ After a reply it smiles (^ ^).
 Remote control (for the bar plugin):
 
 ```bash
-qs -p ~/.local/share/auren/mascot ipc call -- mascot toggle   # show, hide, poke, dance, reset, state, size 1.2
+qs -p ~/.local/share/auren/mascot ipc call -- mascot toggle   # show, hide, poke, dance, reset, state, size 1.2, cry hello
 systemctl --user restart auren-mascot
 ```
 
@@ -112,6 +116,14 @@ systemctl --user restart auren-mascot
 - **Activity phrases:** `src/auren/live.py` turns tool calls into short phrases.
 - While the mascot is on screen with its bubble on, its bubble is the only place for listening, thinking, stopped, replies and errors. Otherwise the daemon shows the same news itself (`src/auren/notice.py`): short statuses on Omarchy's OSD, each with its own icon, and replies and errors as notifications. What Auren does (clicks, drags, typing, opening an app...) also shows on the OSD while the bubble is up.
 - Bubble colours follow the current Omarchy theme (`~/.local/state/omarchy/current/theme/colors.toml`).
+- **Neri's sounds** follow her movements. A hop or an upcoming keystroke gives `mascots/common/Cries.qml` time
+  to aim the first accent at the move. A swing needs a change of direction. When you let go, her bell compresses
+  on the first note. The timers only limit how often she makes a sound.
+  `shell.qml` starts her mouth, bell and light when `pw-play --verbose` reports streaming. Output devices can add
+  more delay. Listening, speech and switching the voice off cancel both playback and any pending cry.
+  Each voice has the same 14 clips in `mascots/neri/voices/<voice>/`. After editing a FLAC, run
+  `python mascot/mascots/neri/measure-cries.py` with Python 3.12 or later and ffmpeg. It writes the first
+  accent and 20 ms loudness and pitch samples to `voices/Contours.js`.
 - Long bubble text keeps the newest lines visible within a five-line limit. Control hints stay pinned
   below the text. Appended lines slide up; replacement messages appear immediately.
 

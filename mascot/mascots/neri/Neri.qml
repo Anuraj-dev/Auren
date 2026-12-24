@@ -38,7 +38,19 @@ MascotBase {
   reach: 6   // pulled hard, her tentacles leave the box by 1-2 units and her sparks trail further
   hitbox: hit
   bubbleAnchorY: (mood === "thinking" || awaiting ? padTop - 3 : padTop - 0.6) * u
-  extraLively: happy || antic !== "" || settle.running || dragging
+  extraLively: happy || antic !== "" || settle.running || dragging || (voiceBox !== null && voiceBox.busy)
+
+  // Only the Linux host gives her a voice. Keep the ordinary face underneath, ready for speech.
+  property Cries voiceBox: null
+  readonly property bool singing: voiceBox !== null && voiceBox.track !== null
+  readonly property real noteLevel: singing ? voiceBox.loud : 0
+  readonly property real highNote: singing ? voiceBox.pitch : 0.5
+  readonly property string song: singing ? voiceBox.clip : ""
+  readonly property real stress: singing ? voiceBox.accent : 0
+  readonly property real puff: noteLevel * (0.65 + 0.35 * highNote)
+  readonly property real land: song === "drop" ? stress : 0
+  readonly property real yawn: song === "sleepy" ? puff : 0
+  readonly property real asking: song === "oops" ? 0 : wAsk
 
   readonly property real px: 0.75 / (u * Screen.devicePixelRatio)    // about a pixel, in units
 
@@ -48,19 +60,23 @@ MascotBase {
   property real bodyTilt: 0
   property real stretch: 0            // + taller, - squashed
   property real headX: 0
-  property real headY: 0
+  readonly property real headY: headYPose - 0.14 * puff + 0.22 * land
+  property real headYPose: 0
   property real headRoll: 0
   property real turnX: 0
   property real turnY: 0
   property real bellTilt: 0
-  property real bellY: 0
-  property real flare: 0
+  readonly property real bellY: bellYPose - 0.32 * puff + 0.22 * land
+  property real bellYPose: 0
+  readonly property real flare: flarePose + 0.33 * puff + 0.45 * land
+  property real flarePose: 0
   property real hemX: 0
   property real hemY: 0
   property real liftL: 0
   property real liftR: 0
   property real ripple: 0
-  property real light: 0
+  readonly property real light: lightPose + 0.85 * puff
+  property real lightPose: 0
   property real handLight: 0
   property real rim: -1
   property real eyeX: 0
@@ -70,10 +86,14 @@ MascotBase {
   property real wideE: 0
   property real happyE: 0
   property real sadE: 0
-  property real mouthO: 0
-  property real mouthW: 0.5
+  readonly property real mouthO: singing ? noteLevel * (song.indexOf("work-") === 0 ? 0.76 : 1)
+                                      : voiceBox && voiceBox.pending ? 0 : mouthPose
+  property real mouthPose: 0
+  readonly property real mouthW: singing ? (song === "sleepy" || song === "oops" ? 0.16 : 0.85 - 0.65 * highNote) : mouthWPose
+  property real mouthWPose: 0.5
   property real smile: 0.6
-  property real blush: 0.5
+  readonly property real blush: blushPose + 0.23 * puff
+  property real blushPose: 0.5
   property real keysY: 0
   property real keysW: 0              // the keyboard is there, 0..1 (a little over as it pops up)
   property real keysRoll: 0           // it tips towards the side she strikes, in degrees
@@ -103,8 +123,8 @@ MascotBase {
     interval: 9000
     repeat: true
     onTriggered: {
-      interval = 9000 + Math.random() * 14000
-      if (c.antic === "" && !c.hovered) c.play(["wave", "tug", "catch"][Math.floor(Math.random() * 3)])
+      interval = 9000 + random() * 14000
+      if (c.antic === "" && !c.hovered) c.play(["wave", "tug", "catch"][Math.floor(random() * 3)])
     }
   }
 
@@ -154,7 +174,7 @@ MascotBase {
     S.nodV += 5 * S.held
     if (S.whee > 0.5 || v > 40) {
       if (mood === "idle" && !awaiting) S.gladTill = S.now + 0.55
-      if (mood !== "error") burst(8 + S.pull[0], 11 + S.pull[1], 8, 6)
+      if (mood !== "error") burst(8 + S.pull[0], (voiceBox && voiceBox.on ? 14 : 11) + S.pull[1], 8, 6)
     }
   }
 
@@ -174,6 +194,7 @@ MascotBase {
     var moved = dt > 0 && (dragging || dw > 0)
     s.rawX = moved ? (placeX - s.atX) / dt : 0
     s.rawY = moved ? (placeY - s.atY) / dt : 0
+    if (voiceBox && voiceBox.on) voiceBox.tick(dt, s.rawX, s.rawY)
     s.atX = placeX; s.atY = placeY
     if (antic !== "") anticT += dt
     while (dt > 0.0005) { var d = Math.min(dt, 0.02); step(d); dt -= d }
@@ -195,7 +216,7 @@ MascotBase {
     lineEnd: 0, lines: 0, muse: [-9, -9], slip: [-9, -9], rush: [-9, -9], enter: -9, lastHand: 1, lean: 0,
     hits: 0, desk: [0, 0, 0, 0], keysV: 0, rollV: 0,
     spark: 0, sparkAt: 0,
-    gest: 0, gestAt: -9, loud: 0, was: 0, quiet: 9, mouth: 0,
+    gest: 0, gestAt: -9, loud: 0, was: 0, quiet: 9,
     pt: [13, 11], pf: [13, 11], pt0: 0, pt1: 0.6, clicked: true, mx: 15.5, my: -2, popped: false,
     hem: [0, 0, 0, 0], fl: [0, 0, 0, 0],
     // carried: her place, its raw and smoothed speed, the speed the parts feel; the body's lag; the held jelly
@@ -220,6 +241,7 @@ MascotBase {
     [[6.9, 8.9, 140, 66, 1], [5.2, 13.0, 70, 44, 0]]
   ]
 
+  function random() { return Math.random() }
   function ease(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x) }
   function ramp(a, b, x) { return ease((x - a) / (b - a)) }
   // a spring: v (x, y, vx, vy at i, i+1, i+2, i+3) towards tx, ty
@@ -239,8 +261,8 @@ MascotBase {
   }
   function burst(x, y, n, speed) {
     for (var i = 0; i < n; i++) {
-      var a = Math.PI * 2 * (i + Math.random()) / n, v = speed * (0.5 + Math.random())
-      emit(x + Math.cos(a) * 0.8, y + Math.sin(a) * 0.5, Math.cos(a) * v * 1.3, Math.sin(a) * v - speed * 0.3, 0.6 + Math.random() * 0.5, 0.9 + Math.random() * 0.8)
+      var a = Math.PI * 2 * (i + random()) / n, v = speed * (0.5 + random())
+      emit(x + Math.cos(a) * 0.8, y + Math.sin(a) * 0.5, Math.cos(a) * v * 1.3, Math.sin(a) * v - speed * 0.3, 0.6 + random() * 0.5, 0.9 + random() * 0.8)
     }
   }
 
@@ -260,18 +282,18 @@ MascotBase {
   }
   function writeWord(at, n) {
     for (var i = 0; i < n; i++) {
-      var hand = Math.random() < 0.16 ? s.lastHand : 1 - s.lastHand
+      var hand = random() < 0.16 ? s.lastHand : 1 - s.lastHand
       if (hand === s.lastHand && i > 0) at += 0.045
       s.lastHand = hand
-      note(hand, hand * 4 + Math.floor(Math.random() * 4), Math.floor(Math.random() * 3), at)
-      at += 0.105 + 0.055 * Math.random()
+      note(hand, hand * 4 + Math.floor(random() * 4), Math.floor(random() * 3), at)
+      at += 0.105 + 0.055 * random()
     }
-    return at + 0.1 + 0.1 * Math.random()
+    return at + 0.1 + 0.1 * random()
   }
   function writeLine() {
     var S = s, at = S.now + 0.3, plot = S.lines++ % 3, i
-    at = writeWord(at, 4 + Math.floor(Math.random() * 3))
-    at = writeWord(at, 3 + Math.floor(Math.random() * 4))
+    at = writeWord(at, 4 + Math.floor(random() * 3))
+    at = writeWord(at, 3 + Math.floor(random() * 4))
     if (plot === 1) {                                    // oops: back, back, back, back
       S.slip = [at + 0.05, at + 0.5]
       at += 0.52
@@ -287,7 +309,7 @@ MascotBase {
         note([2, 0, 1, 3][n], n * 2 + (roll * 7 + n * 3) % 2, (roll + n) % 3, at + 0.066 * i)
       }
       at += 1.95
-    } else at = writeWord(at, 4 + Math.floor(Math.random() * 3))
+    } else at = writeWord(at, 4 + Math.floor(random() * 3))
     S.enter = at + 0.5
     note(1, 7, 2, S.enter, true)
     S.lineEnd = S.enter + 0.85
@@ -307,11 +329,17 @@ MascotBase {
     var m = S.bend[h < 2 ? h : h === 2 ? 2 : 4]            // and the blow runs up her arm
     if (m) { m[0][2] += (h % 2 ? 1 : -1) * (big ? 22 : 9); m[0][3] -= big ? 16 : 7; m[1][3] -= big ? 12 : 5 }
     if (big) burst(p[0], p[1] - 0.4, 10, 6)
-    else emit(p[0], p[1] - 0.6, side * 3 + (Math.random() - 0.5) * 2, -5 - Math.random() * 3, 0.75, 0.9 + Math.random() * 0.5, true)
+    else emit(p[0], p[1] - 0.6, side * 3 + (random() - 0.5) * 2, -5 - random() * 3, 0.75, 0.9 + random() * 0.5, true)
   }
   function typeOn() {
     var S = s
     if (S.now > S.lineEnd) writeLine()
+    if (voiceBox && voiceBox.on && voiceBox.nextWork <= 0) {
+      voiceBox.work(S.enter - S.now, 1)
+      voiceBox.work(S.slip[0] - S.now, 0.6)
+      voiceBox.work(S.muse[0] - S.now, 0.32)
+      voiceBox.work(S.rush[0] + 0.24 - S.now, 0.9)
+    }
     for (var h = 0; h < 4; h++) if (S.notes[h].length && S.now >= S.notes[h][0].at) strike(h, S.notes[h].shift())
   }
   function stopTyping() { for (var h = 0; h < 4; h++) s.notes[h] = []; s.lineEnd = 0; s.muse = [-9, -9]; s.slip = [-9, -9]; s.rush = [-9, -9]; s.enter = -9 }
@@ -452,7 +480,7 @@ MascotBase {
     spring(S.desk, desk ? 1 : 0, 0, 17, desk ? 0.55 : 1, dt); keysW = Math.max(0, S.desk[0])
     var musing = typing * during(S.muse, 0.2, 0.2), slip = typing * during(S.slip, 0.08, 0.15), rush = typing * during(S.rush, 0.2, 0.25)
     var wind = typing * ramp(S.enter - 0.52, S.enter - 0.24, now) * (1 - ramp(S.enter - 0.16, S.enter - 0.035, now))    // Enter: all the way up, and down
-    var think = wSway * (1 - hw) * loose, ask = wAsk * (1 - hw) * loose, hear = wListen * loose, talk = wSpeak * (1 - hw) * loose, sorry = wError * loose
+    var think = wSway * (1 - hw) * loose, ask = asking * (1 - hw) * loose, hear = wListen * loose, talk = wSpeak * (1 - hw) * loose, sorry = wError * loose
     var dz = drowsy && !hovered && !asleep && !off ? 1 : 0
 
     // -- swimming: a quick pinch, a slow opening; she rises on the pinch and sinks after it
@@ -487,7 +515,7 @@ MascotBase {
     if (beat && (talk > 0.4 || hear > 0.4)) {
       S.gestAt = now
       S.nodV += talk > 0.4 ? 5 : 6
-      if (talk > 0.4) S.gest = (S.gest + 1 + Math.floor(Math.random() * (gestures.length - 1))) % gestures.length
+      if (talk > 0.4) S.gest = (S.gest + 1 + Math.floor(random() * (gestures.length - 1))) % gestures.length
     }
     if (desk && typing > 0.5 && keysW > 0.7) typeOn()
     else if (S.lineEnd > 0 && typing < 0.3) stopTyping()
@@ -527,7 +555,10 @@ MascotBase {
     X += P[0] + W[0]; Y += P[1] + W[1]
     leash(X, Y, dt)
     X += S.leash[0]; Y += S.leash[1]
-    bodyX = X; bodyY = Y
+    // A tug lifts her chin. On release the bell compresses on the first note, then springs open.
+    var tugUp = song === "lift" || song.indexOf("carry-") === 0 ? stress : 0
+    var nod = song === "oops" ? 0.46 * stress : song === "question" || song === "hello" ? -0.4 * stress : 0
+    bodyX = X; bodyY = Y + 0.78 * land - 0.52 * tugUp - 0.48 * yawn + nod
     var lies = bodyTilt - S.rolled                       // the tilt springs; a turn over the top is added to it
     S.rolled = S.roll * 57.29578
     S.tiltV += ((tilt - lies) * 70 - 10 * S.tiltV) * dt; bodyTilt = lies + S.tiltV * dt + S.rolled
@@ -538,12 +569,12 @@ MascotBase {
     hemX = S.hem[0]; hemY = S.hem[1]
     holdJelly(dt)
     spring(S.fl, pinch * amp * 0.85 + jf - 0.55 * sorry - 0.15 * sl + 0.25 * hear * L + 0.35 * talk * L + 0.6 * tugs + 0.4 * eureka + 0.6 * squashA * own + Math.max(-0.7, Math.min(1, cy * 0.028)) + 0.15 * held - 0.6 * wind + 0.35 * slip + 0.3 * rush * Math.sin(now * 11.9) + D * M.fl, bellTiltFor(hear, think, ask, sway, now) - 5 * tugs - 6 * D * M.sw, 17, 0.5, dt)
-    flare = S.fl[0]; bellTilt = S.fl[1]
+    flarePose = S.fl[0]; bellTilt = S.fl[1]
     liftR = near(liftR, 1.75 * hear + 0.25 * tug, 8, dt)
     liftL = near(liftL, -0.25 * hear + 0.25 * tug, 8, dt)
-    bellY = near(bellY, 0.75 * sorry + 0.95 * sl + 0.35 * dz - 0.5 * peekUp - 0.8 * tugs - 0.35 * hw - 0.25 * ask - 0.35 * D * M.bo, 9, dt)
+    bellYPose = near(bellYPose, 0.75 * sorry + 0.95 * sl + 0.35 * dz - 0.5 * peekUp - 0.8 * tugs - 0.35 * hw - 0.25 * ask - 0.35 * D * M.bo, 9, dt)
     ripple = 0.10 + 0.05 * calm + 0.16 * hear * L + 0.12 * talk * L - 0.05 * sl
-    light = near(light, off ? 0 : 0.18 + 0.12 * Math.max(0, -pinch) * amp + (hear + talk) * L * 0.6 + think * (0.25 + 0.25 * Math.sin(now * 3)) + 0.3 * eureka + 0.4 * hw - 0.12 * sl - 0.1 * sorry + typing * (0.15 + 0.25 * rush + 0.45 * peekUp) + D * (0.15 + 0.35 * (1 - M.bo)), 14, dt)
+    lightPose = near(lightPose, off ? 0 : 0.18 + 0.12 * Math.max(0, -pinch) * amp + (hear + talk) * L * 0.6 + think * (0.25 + 0.25 * Math.sin(now * 3)) + 0.3 * eureka + 0.4 * hw - 0.12 * sl - 0.1 * sorry + typing * (0.15 + 0.25 * rush + 0.45 * peekUp) + D * (0.15 + 0.35 * (1 - M.bo)), 14, dt)
     handLight = near(handLight, off ? 0 : 0.2 + 0.55 * typing + 0.6 * talk * L + 0.8 * hw + 0.6 * eureka + 0.5 * ask + 0.3 * mouseW - 0.2 * sl + 0.75 * D, 10, dt)
     rim = D > 0.3 ? M.shine : eureka > 0.02 ? ((now % 6.4) - 4.6) * 1.1 : think > 0.3 ? (now * 0.45 % 1.6) : -1
 
@@ -571,7 +602,7 @@ MascotBase {
     turnX = S.tn[0]; turnY = S.tn[1] + S.nod * 0.9
     var J = S.jelly, face = 0.55 * Math.exp(-(S.grip[0] * S.grip[0] + S.grip[1] * S.grip[1]) / 14)     // held by the face, it comes along
     headX = turnX * 0.5 - S.vx * 0.012 + Math.max(-0.6, Math.min(0.6, -cx * 0.014)) + J[0] * face
-    headY = turnY * 0.38 - S.vy * 0.016 + 0.32 * typing - 0.12 * sl + 0.7 * nodOff + Math.max(-0.4, Math.min(0.4, -cy * 0.01)) + J[1] * face
+    headYPose = turnY * 0.38 - S.vy * 0.016 + 0.32 * typing - 0.12 * sl + 0.7 * nodOff + Math.max(-0.4, Math.min(0.4, -cy * 0.01)) + J[1] * face
     headRoll = near(headRoll, 5 * hear + 5 * ask * sway - 4 * sorry + 4 * sl + 2.5 * think - 4 * wave + 5 * nodOff + typing * (2.5 * S.lean * (1 - musing) - 3 * musing + 4 * wind + 5 * peekUp) + D * M.head, mix(7, 12, D), dt)
 
     var lid = off || asleep ? 0 : dz ? 0.5 - 0.42 * nodOff : 1 - typing * (0.16 + 0.2 * wind + 0.1 * rush - 0.2 * slip) * (1 - peekUp) * (1 - musing) - 0.10 * think * (1 - eureka)
@@ -580,21 +611,23 @@ MascotBase {
     lidR = near(lidR, lid * (1 - 0.16 * think * (1 - eureka)) * (1 - D * M.wink), blink > 0 ? 60 : mix(14, 24, D), dt)
     wideE = near(wideE, hear * 0.8 + eureka + 0.18 * hopA + (an === "catch" && A < 2.6 ? 0.6 : 0) + 0.5 * peekUp + 0.8 * held + 1.0 * slip, 14, dt)
     happyE = near(happyE, Math.max(happy || glad || delighted || D > 0.3 && M.open < 0.5 ? 1 : 0, wave > 0.6 ? 1 : 0, an === "catch" && A > 2.7 && A < 3.5 ? 1 : 0), 20, dt)
-    sadE = near(sadE, sorry, 10, dt)
-    var mo = talk * jaw + 0.75 * hw + 0.5 * eureka + 0.4 * (an === "catch" && A > 1.1 && A < 2.7 ? 1 : 0) + 0.45 * wave + held * (0.35 + 0.5 * S.whee) * (1 - wSpeak) + 0.6 * glad + 0.45 * slip + 0.35 * rush + 0.55 * peekUp + D * (0.3 + 0.35 * M.bo)
-    S.mouth = near(S.mouth, mo, talk > 0.3 ? 45 : 28, dt); mouthO = S.mouth      // quick enough to shut between syllables
-    mouthW = near(mouthW, D > 0.4 || hw > 0.4 || wave > 0.4 || glad || delighted ? 0.95 : talk > 0.3 ? lips : held > 0.5 ? 0.3 : think > 0.3 ? 0.3 : hear > 0.3 ? 0.35 : eureka > 0.3 || an === "catch" && A < 2.7 ? 0.25 : typing > 0.3 ? (peekUp > 0.4 || rush > 0.4 ? 0.8 : slip > 0.4 || wind > 0.4 ? 0.22 : 0.4) : sl > 0.5 ? 0.25 : 0.55, 16, dt)
+    sadE = near(sadE, song === "oops" ? 1 : sorry, song === "oops" ? 24 : 10, dt)
+    // Between real cries she smiles with her lips closed.
+    var grin = voiceBox && !voiceBox.still ? 0 : 0.75 * hw + held * (0.35 + 0.5 * S.whee) * (1 - wSpeak) + 0.6 * glad
+    var mo = talk * jaw + grin + 0.5 * eureka + 0.4 * (an === "catch" && A > 1.1 && A < 2.7 ? 1 : 0) + 0.45 * wave + 0.45 * slip + 0.35 * rush + 0.55 * peekUp + D * (0.3 + 0.35 * M.bo)
+    mouthPose = near(mouthPose, mo, talk > 0.3 ? 45 : 28, dt)      // quick enough to shut between syllables
+    mouthWPose = near(mouthWPose, D > 0.4 || hw > 0.4 || wave > 0.4 || glad || delighted ? 0.95 : talk > 0.3 ? lips : held > 0.5 ? 0.3 : think > 0.3 ? 0.3 : hear > 0.3 ? 0.35 : eureka > 0.3 || an === "catch" && A < 2.7 ? 0.25 : typing > 0.3 ? (peekUp > 0.4 || rush > 0.4 ? 0.8 : slip > 0.4 || wind > 0.4 ? 0.22 : 0.4) : sl > 0.5 ? 0.25 : 0.55, 16, dt)
     smile = near(smile, -1.1 * sorry + (1 - sorry) * (think > 0.3 ? 0.1 + 0.8 * eureka : ask > 0.3 ? 0.5 : typing > 0.3 ? 0.35 + 0.65 * Math.max(peekUp, rush) - 0.5 * slip - 0.25 * wind : 0.9), 12, dt)
-    blush = near(blush, off ? 0 : 0.55 + 0.45 * hw + 0.3 * wave + 0.25 * sl - 0.2 * think + 0.35 * typing * peekUp + 0.4 * D, 6, dt)
+    blushPose = near(blushPose, off ? 0 : 0.55 + 0.45 * hw + 0.3 * wave + 0.25 * sl - 0.2 * think + 0.35 * typing * peekUp + 0.4 * D, 6, dt)
 
     // -- the mouse pointer: she carries it from place to place and clicks
     if (mouseW > 0.02) {
       if (now > S.pt1 && !S.clicked && mouse) { S.clicked = true; click = 1; S.nodV += 2; ring.age = 0; ring.rx = S.pt[0]; ring.ry = S.pt[1] }
       if (now > S.pt1 + 0.42) {
         S.pf = S.pt
-        S.pt = [13.6 + Math.random() * 3.6, 5.6 + Math.random() * 8]            // beside her, never over her face
+        S.pt = [13.6 + random() * 3.6, 5.6 + random() * 8]            // beside her, never over her face
         if (Math.abs(S.pt[0] - S.pf[0]) + Math.abs(S.pt[1] - S.pf[1]) < 3) S.pt = [30.8 - S.pf[0], 19.2 - S.pf[1]]
-        S.pt0 = now; S.pt1 = now + 0.5 + Math.random() * 0.2; S.clicked = false
+        S.pt0 = now; S.pt1 = now + 0.5 + random() * 0.2; S.clicked = false
       }
       var mp = ease((now - S.pt0) / (S.pt1 - S.pt0 - 0.06)), arc = Math.sin(Math.PI * mp) * 0.9
       pointX = mix(S.pf[0], S.pt[0], mp); pointY = mix(S.pf[1], S.pt[1], mp) - arc
@@ -632,6 +665,7 @@ MascotBase {
       }
       if (ask > 0.01) put(a, ask, 6.3, 11.4 - 1.7 * sway * (R ? 1 : -1), 118, 66, 1)
       if (sorry > 0.01) put(a, sorry, 0.75 + 0.22 * Math.sin(now * 5.2 + h * 3.1) * (1 - peek), 12.5 + 0.28 * Math.sin(now * 5.2 + h * 3.1 + 1.5) * (1 - peek), -35, 44, 1)
+      if (yawn > 0.01 && R) put(a, 2.8 * yawn, 1.1, 9.6, -115, 50, 1)
       if (sl > 0.01) put(a, sl, 2.0 + h * 0.5, 12.6 + h * 0.5, -78, 52, 1)
       if (hw > 0.01) put(a, hw, 6.6 + 0.6 * Math.sin(now * 13 + h), 3.2 + 0.5 * Math.cos(now * 13), 172 + 12 * Math.sin(now * 13), 82, 1)
       if (R && wave > 0.01) put(a, wave, 7.0 + 1.0 * Math.sin(A * 11.5), 4.4 + 0.3 * Math.cos(A * 23), 175 + 30 * Math.sin(A * 11.5 - 0.9), 80, 1)
@@ -712,11 +746,11 @@ MascotBase {
     }
     if (dragging && fast > 40 && now > S.trailAt) {
       S.trailAt = now + 0.045
-      emit(8 + X + (Math.random() - 0.5) * 7, 10 + Y + Math.random() * 4, 0, 0.6, 0.55 + Math.random() * 0.35, 0.8 + Math.random() * 0.8)
+      emit(8 + X + (random() - 0.5) * 7, 10 + Y + random() * 4, 0, 0.6, 0.55 + random() * 0.35, 0.8 + random() * 0.8)
     }
     if (dancing && fast > 20 && now > S.trailAt) {
       S.trailAt = now + 0.09
-      emit(8 + X + (Math.random() - 0.5) * 6, 11 + Y + Math.random() * 4, 0, 0.6, 0.7 + Math.random() * 0.4, 0.8 + Math.random() * 0.8)
+      emit(8 + X + (random() - 0.5) * 6, 11 + Y + random() * 4, 0, 0.6, 0.7 + random() * 0.4, 0.8 + random() * 0.8)
     }
     weigh = sway
     cover = 0.3 + 0.27 * typing * (1 - wind)
@@ -898,7 +932,7 @@ MascotBase {
     readonly property real liftR: c.liftR
     readonly property real ripple: c.ripple
     readonly property real glow: c.light
-    readonly property real wave: Math.min(1, (c.wListen + c.wSpeak) * c.lv)
+    readonly property real wave: Math.min(1, (c.wListen + c.wSpeak) * c.lv + c.puff)
     readonly property real rim: c.rim
     readonly property real grey: c.off ? 1 : 0
     readonly property vector2d size: Qt.vector2d(13.4, 9.78)
@@ -1082,8 +1116,8 @@ MascotBase {
         property real hx: 0
         property real hy: 0
         readonly property real side: index ? 1 : -1
-        visible: c.wAsk > 0.01
-        opacity: c.wAsk
+        visible: c.asking > 0.01
+        opacity: c.asking
         size: 2.6 + 0.9 * c.weigh * side
         x: (hx + 0.35 * side) * c.u - width / 2
         y: (hy - 1.5 + 0.15 * c.osc(1.1, index * 0.4)) * c.u - height / 2
@@ -1119,8 +1153,8 @@ MascotBase {
     }
 
     Text {
-      visible: c.wAsk > 0.01
-      opacity: c.wAsk
+      visible: c.asking > 0.01
+      opacity: c.asking
       text: "?"
       color: c.gold
       font.family: Qt.platform.os === "osx" ? "Menlo" : "monospace"
