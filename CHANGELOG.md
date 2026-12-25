@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Neri's lips follow the words.** Her mouth takes the shape of the sound she's making: open for "ah", wide for
+  "ee", round for "oo", shut for "mm" and between words. It used to open with the loudness and wobble by itself.
+- The mascot moves with the voice more closely in time on Linux; it ran a little late.
+
 ## 0.1.16
 
 ### Added
