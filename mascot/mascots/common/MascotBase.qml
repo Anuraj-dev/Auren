@@ -71,6 +71,10 @@ Item {
   property real lv: 0
   onLevelChanged: if (level > lv) lv = level
 
+  // The mouth on its way to jaw and lips: quick enough to shut between syllables.
+  property real jawNow: 0
+  property real lipsNow: 0.5
+
   // ---- the clock -------------------------------------------------------------------------
   // Smooth (every frame) while auren is doing something, and always when sleepAnimation is on (the
   // mascot keeps breathing while faded and asleep). With it off: stepped at 10 fps for idle breathing,
@@ -82,6 +86,8 @@ Item {
   function tick(dt) {
     t += dt
     lv = Math.max(level, lv - dt * 2.2)
+    jawNow += (jaw - jawNow) * (1 - Math.exp(-45 * dt))
+    lipsNow += (lips - lipsNow) * (1 - Math.exp(-16 * dt))
   }
   FrameAnimation { running: c.lively || (c.sleepAnimation && !c.off); onTriggered: c.tick(frameTime) }
   Timer {

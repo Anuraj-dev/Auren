@@ -23,7 +23,7 @@ Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 | Thinking | hand on his chin, two sparks orbit the antenna | looks up, tail curls, sparkles twinkle | arms folded, taps her chin, looks up; lights circle her |
 | Working | types on a hologram keyboard; eyes narrow to a scan | paws tapping, tail wagging fast | types line after line on a keyboard of light: keys give and glow, the odd typo gets taken back, Enter gets a big swing |
 | Using the mouse | holds the pointer in his right hand | a clicking cursor by her side | drags a pointer around and clicks |
-| Speaking | the mouth is a little equalizer | mouth opens with the voice, little hops | lip sync: her mouth drops open for "ah", spreads for "ee", rounds for "oo" and shuts for "mm"; a new hand gesture on each loud beat, or about every second |
+| Speaking | lip sync: the mouth is a little equalizer whose bars take each sound's shape | lip sync, little hops | lip sync: her mouth drops open for "ah", spreads for "ee", rounds for "oo" and shuts for "mm"; a new hand gesture on each loud beat, or about every second |
 | Yes/no | head tilt, scratching his head, "?" | head tilt, one ear folded, "?" | weighs two lights in her hands, "?" |
 | Error | red visor, X eyes, sparks | ears flat, X eyes | the bell low, wringing her hands, a peek up |
 | Asleep | sinks to the ground, thruster off, dim eyes | ears droop, eyes ‿ ‿, tail wrapped down | settled under her bell, tentacles curled, eyes shut |
@@ -42,7 +42,7 @@ Every character shows every state (their poses are in the table above); the bubb
 | listening | rings that grow with your voice | the live transcript; after 3 s of quiet (auto-send off) "Press Super+A to send" under it |
 | thinking | thinking pose | what you said |
 | working | typing; holds a clicking pointer when it uses the mouse | what it's doing ("Opening WhatsApp", "Clicking Allow button") |
-| speaking | moves with the voice's loudness; Neri's mouth takes the shape of each sound | the sentence being spoken (captions) |
+| speaking | moves with the voice's loudness; the mouth takes the shape of each sound | the sentence being spoken (captions) |
 | waiting for a yes/no | head tilt, "?" | the question(s), a **Yes** and a **No** button (the only part of the bubble that takes clicks), and "Or Super+A, then say yes or no" |
 | error | a quiet sorry: worried eyes, a small frown, drooping antenna or ears | what went wrong and what to do |
 | off (daemon not running) | grey, asleep | on hover: "click to start" |
