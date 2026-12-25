@@ -733,8 +733,8 @@ MascotBase {
     spring(m[1], cx, cy, w, 0.5, dt)
     // the last stretch never folds: its bend stays clear of the tip
     var ex = m[1][0] - tx, ey = m[1][1] - ty
-    var wx = (ax - tx) / Math.max(0.01, chord), wy = (ay - ty) / Math.max(0.01, chord), short = 0.2 * Math.min(len, chord) - ex * wx - ey * wy
-    if (short > 0) { ex += wx * short; ey += wy * short }            // nor does it swing out past the tip
+    var wx = (ax - tx) / Math.max(0.01, chord), wy = (ay - ty) / Math.max(0.01, chord), slack = 0.2 * Math.min(len, chord) - ex * wx - ey * wy
+    if (slack > 0) { ex += wx * slack; ey += wy * slack }            // nor does it swing out past the tip
     var el = Math.max(0.01, Math.sqrt(ex * ex + ey * ey)), far = Math.max(1, len * 0.33 / el)
     var v = S.curves[i] = [ax, ay, m[0][0], m[0][1], tx + ex * far, ty + ey * far, tx, ty]
     if (S.limb === i && S.limbT < 1 && S.grab > 0.01) {              // and passes under the pointer where it is held
