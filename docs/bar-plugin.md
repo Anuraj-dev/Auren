@@ -57,6 +57,10 @@ A slider shows its new value as soon as it's released; the daemon's next state c
 and the mascot says hello in it. Only when Auren is idle with voice replies on. Choosing a voice by hand still
 works; it stays until the next mascot change.
 
+**Microphone** (Voice page, under Listening): System Default or a connected input (`auren-ctl microphones`,
+`microphone <id>`). It counts from the next recording. A disconnected choice is kept, and the system default
+is used until it's back.
+
 From a script or key binding: `omarchy-shell kvm404.auren toggle` (or `open`, `close`).
 
 ## Notes

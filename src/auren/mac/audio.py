@@ -1,9 +1,14 @@
-"""Core Audio through sounddevice. Run capture in a fresh process because PortAudio caches
-its device list at initialization. Refreshing it in the daemon would interrupt playback.
+"""The microphone and the speaker on macOS, through sounddevice (PortAudio on Core Audio).
+
+Mic and Player stand in for the `pw-record` and `pw-cat` processes the Linux code starts, with the parts of the
+process interface that ears.py and voice.py use. Mic records the system default inside the daemon, so it opens
+at once. A chosen input is recorded by this module run as a fresh process: PortAudio caches its device list at
+initialization, and refreshing it in the daemon would interrupt playback.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import threading
@@ -49,6 +54,60 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pass
+
+
+class Mic:
+    """16-bit mono from the default input, read like a process's stdout."""
+
+    def __init__(self, rate: int, block: int = 800):
+        import sounddevice as sd
+
+        self.loop = asyncio.get_running_loop()
+        self.returncode: int | None = None
+        self.stdout = self
+        self._queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._buf = bytearray()
+        self._eof = False
+        try:
+            self._stream = sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=block,
+                                             callback=self._heard)
+            self._stream.start()
+        except Exception as e:  # noqa: BLE001 - PortAudio errors have their own type
+            raise RuntimeError(f"couldn't open the microphone: {e}") from None
+
+    def _heard(self, data, frames, when, status) -> None:      # PortAudio's thread
+        self.loop.call_soon_threadsafe(self._queue.put_nowait, bytes(data))
+
+    async def read(self, n: int) -> bytes:
+        while len(self._buf) < n and not self._eof:
+            chunk = await self._queue.get()
+            if chunk is None:
+                self._eof = True
+            else:
+                self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def _close(self) -> None:
+        if self.returncode is not None:
+            return
+        self.returncode = 0
+        try:
+            self._stream.stop()
+            self._stream.close()
+        except Exception:  # noqa: BLE001
+            pass
+        self.loop.call_soon_threadsafe(self._queue.put_nowait, None)
+
+    def send_signal(self, sig) -> None:
+        self._close()
+
+    def kill(self) -> None:
+        self._close()
+
+    async def wait(self) -> int:
+        return self.returncode if self.returncode is not None else 0
 
 
 class Player:

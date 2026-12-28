@@ -13,16 +13,25 @@ from .config import MAC
 
 
 def pipewire_inputs(objects: list) -> dict[str, str]:
-    devices = {}
+    devices, ports = {}, {}
     for obj in objects:
         if obj.get("type") != "PipeWire:Interface:Node":
             continue
-        props = obj["info"]["props"]
+        props = (obj.get("info") or {}).get("props") or {}
         name = props.get("node.name")
         if (props.get("media.class") in ("Audio/Source", "Audio/Source/Virtual")
                 and name and not name.endswith(".monitor") and not props.get("stream.monitor")):
-            devices[quote(name, safe="")] = props.get("node.description") or props.get("node.nick") or name
-    return devices
+            key = quote(name, safe="")
+            devices[key] = props.get("node.description") or props.get("node.nick") or name
+            port = props.get("device.profile.description")
+            if port and devices[key].endswith(" " + port):
+                ports[key] = port
+    # Inputs of one sound card are named "<card> <port>". The pickers cut a long card name off before the port,
+    # so when a card has several inputs, each is called by its port.
+    cards = Counter(devices[key].removesuffix(port) for key, port in ports.items())
+    names = Counter(ports.values())
+    return {key: ports[key] if key in ports and names[ports[key]] == 1 and cards[label.removesuffix(ports[key])] > 1
+            else label for key, label in devices.items()}
 
 
 def inputs() -> dict[str, str]:

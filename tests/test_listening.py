@@ -901,3 +901,60 @@ def test_microphone_selection_reconnects_without_overwriting_preference(tmp_path
         assert settings.current()["microphone"] == "default"
 
     asyncio.run(go())
+
+
+def _input(name, card, port=None):
+    return {"type": "PipeWire:Interface:Node", "info": {"props": {
+        "media.class": "Audio/Source", "node.name": name, "node.description": f"{card} {port}" if port else card,
+        **({"device.profile.description": port} if port else {})}}}
+
+
+def test_inputs_of_one_sound_card_are_told_apart_by_their_port():
+    from auren.microphones import pipewire_inputs
+
+    card = "500 Series Chipset Family On-Package High Definition Audio (HD Audio)"
+    builtin = [_input("mic2", card, "Stereo Microphone"), _input("mic1", card, "Digital Microphone")]
+    others = [_input("usb", "Blue Yeti", "Analog Stereo"), _input("bt", "WH-1000XM4")]
+    assert pipewire_inputs(builtin + others) == {
+        "mic2": "Stereo Microphone", "mic1": "Digital Microphone", "usb": "Blue Yeti Analog Stereo", "bt": "WH-1000XM4"}
+    assert pipewire_inputs(builtin[:1]) == {"mic2": f"{card} Stereo Microphone"}
+    # Two cards with the same ports: the port alone would say nothing.
+    twins = [_input(c + p, c, p) for c in ("Card A", "Card B") for p in ("Mic", "Line")]
+    assert sorted(pipewire_inputs(twins).values()) == ["Card A Line", "Card A Mic", "Card B Line", "Card B Mic"]
+
+
+@pytest.mark.parametrize("broken", [{}, {"info": None}, {"info": {}}, {"info": {"props": None}}])
+def test_an_incomplete_node_does_not_hide_the_other_microphones(broken):
+    from auren.microphones import pipewire_inputs
+
+    assert pipewire_inputs([{"type": "PipeWire:Interface:Node", **broken}, _input("usb", "Blue Yeti")]) == {
+        "usb": "Blue Yeti"}
+
+
+@pytest.mark.parametrize("chosen", ["default", "mac:1:USB%20Mic"])
+def test_the_mac_starts_a_process_only_for_a_chosen_microphone(monkeypatch, chosen):
+    from auren.mac import audio
+
+    monkeypatch.setattr(ears, "MAC", True)
+    monkeypatch.setattr(ears, "secret", lambda key: "test")
+    used = []
+
+    def inside(rate):
+        used.append("inside")
+        raise RuntimeError("stop before connecting to speech service")
+
+    async def process(*args, **kwargs):
+        used.append(args[-2])
+        raise OSError("stop before connecting to speech service")
+
+    monkeypatch.setattr(audio, "Mic", inside)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", process)
+
+    async def go():
+        session = ears.Listening([])
+        session.microphone = chosen
+        with pytest.raises(RuntimeError, match="Couldn't open"):
+            await session.start()
+
+    asyncio.run(go())
+    assert used == ["inside" if chosen == "default" else chosen]

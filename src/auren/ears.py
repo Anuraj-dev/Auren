@@ -196,16 +196,20 @@ class Listening:
         else:
             # The mic starts first so nothing said while the socket connects is lost.
             try:
-                if MAC:
+                if MAC and self.microphone == "default":
+                    from .mac.audio import Mic
+                    self.mic = Mic(RATE)          # in this process: a new one takes a moment, and would lose the first words
+                elif MAC:
                     command = [sys.executable, "-m", "auren.mac.audio", self.microphone, str(RATE)]
                 else:
                     source = self.source
                     if not source and self.microphone != "default" and self.microphone in await asyncio.to_thread(microphones.inputs):
                         source = ["--target", unquote(self.microphone)]
                     command = ["pw-record", *source, "--raw", "--rate", str(RATE), "--channels", "1", "--format", "s16", "-"]
-                self.mic = await asyncio.create_subprocess_exec(
-                    *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-                if MAC and await self.mic.stdout.read(1) != b"1":
+                if not self.mic:
+                    self.mic = await asyncio.create_subprocess_exec(
+                        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+                if MAC and self.microphone != "default" and await self.mic.stdout.read(1) != b"1":
                     raise RuntimeError("Core Audio input did not open")
             except FileNotFoundError as e:
                 raise RuntimeError("Recording needs pw-record, which isn't installed. "
