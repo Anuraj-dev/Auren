@@ -11,6 +11,8 @@
 - **Neri can have a voice of her own.** It's off until you choose one, Mochi, Bubble or Pip, on the panel's Mascot
   page. Then she chirps when you pick her up, carry her or poke her, mutters now and then while she works, and tells
   you when she is done. She stays silent while Auren listens or talks. Linux only for now.
+- **Throw the mascot (Linux).** Let go of it in mid-swing and it keeps its momentum, bounces off the edges of the
+  screen and flies on to the next monitor. Grab it to stop it.
 
 ### Changed
 

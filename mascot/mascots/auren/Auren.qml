@@ -45,9 +45,9 @@ MascotBase {
   readonly property real stretchY: 1 + 0.025 * breath * wBreath + 0.05 * wTall + 0.06 * lv * wSpeak
                                    - 0.15 * squashA - 0.03 * wSleep
   readonly property real stretchX: 1 - 0.02 * wTall - 0.03 * lv * wSpeak + 0.15 * squashA + 0.02 * wSleep
-  readonly property real lean: danceLean + wSway * 4 * osc(0.45) + wAsk * 7 + wError * 5 + wSpeak * lv * 2.5 * osc(0.8)
+  readonly property real lean: danceLean + sway + wSway * 4 * osc(0.45) + wAsk * 7 + wError * 5 + wSpeak * lv * 2.5 * osc(0.8)
   readonly property real antennaAngle: wSway * 6 * osc(0.9) + wSpeak * lv * 8 * osc(1.7) + wSleep * 28
-                                       - squashA * 12 + wError * 24
+                                       - squashA * 12 + wError * 24 - sway * 2.2      // light and long: it stays behind
   readonly property real mouthOpen: wSpeak * jawNow
   readonly property real flame: off ? 0 : (1 - wSleep) * (0.75 + 0.25 * pulse(7))
 

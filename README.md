@@ -92,7 +92,7 @@ work yet.
 |---|---|
 | **Super+A** (Mac: Control+Option+A) | Start talking. Press again to send, or while it works to stop it. |
 | **Super+Shift+A** (Mac: Control+Option+Shift+A) | Start a fresh conversation. |
-| **Mascot** | Click to talk. Drag to move it, scroll to resize it. |
+| **Mascot** | Click to talk. Drag to move it or throw it (Linux), scroll to resize it. |
 | **Bar icon** (Mac: menu bar icon → **Open Auren…**) | Change the mascot, voice, brain and vocabulary, pair a phone, and install updates. |
 
 Choose a physical or virtual microphone under **Voice → Listening → Microphone**. The choice
