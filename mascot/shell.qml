@@ -6,7 +6,7 @@
 // mic or the voice is), and shows a speech bubble with the live transcript, what auren is
 // doing, and the sentence being spoken.
 //
-//   drag            move it anywhere (the place is remembered)
+//   drag            move it anywhere (the place is remembered); let go in mid-swing to throw it
 //   click           talk to auren (like Super+A): click again to send; while auren speaks, stop it
 //   right-click     a poke
 //   scroll          make it bigger or smaller
@@ -23,6 +23,7 @@ import "mascots/veyra"
 import "mascots/neri"
 import "mascots/auren"
 import "mascots/common"
+import "motion.js" as Motion
 
 ShellRoot {
   id: root
@@ -154,9 +155,10 @@ ShellRoot {
   onMoodChanged: if (mood !== "idle") quietSince = Date.now() / 1000
   onHoveredChanged: quietSince = Date.now() / 1000     // touching it wakes it up for a while
   onDraggingChanged: quietSince = Date.now() / 1000
+  onMovingChanged: quietSince = Date.now() / 1000
   readonly property bool active: mood !== "idle" && mood !== "off"
   readonly property bool awaiting: mood === "idle" && st.awaiting === true && (st.until || 0) > now
-  readonly property bool quiet: !active && !awaiting && !hovered && !dragging && !dancing
+  readonly property bool quiet: !active && !awaiting && !hovered && !dragging && !dancing && !moving
   readonly property bool drowsy: quiet && now - quietSince > prefs.fadeAfter
   readonly property bool asleep: (quiet && now - quietSince > prefs.sleepAfter) || mood === "off"
 
@@ -196,9 +198,35 @@ ShellRoot {
     if (screens.length === 1) clampPos()
   }
 
-  function finishDrag() {
-    clampPos()
-    savePos()
+  // ---- thrown: where its body is on the desktop, and what moves it ------------------------------------
+  readonly property real middleX: hitX + mascot.hitbox.width / 2
+  readonly property real middleY: hitY + mascot.hitbox.height / 2
+  readonly property real bodyX: screenX + posX + middleX
+  readonly property real bodyY: screenY + posY + middleY
+  readonly property bool moving: !flight.resting && !held
+
+  function placeBody(x, y) {
+    const screen = Motion.screenAt(Quickshell.screens, x, y)
+    if (!screen) return
+    screenName = screen.name
+    posX = x - screen.x - middleX
+    posY = y - screen.y - middleY
+  }
+  function finishDrag(speedX, speedY) {
+    away = caught = false
+    if (Math.hypot(speedX, speedY) > 2600) mascot.whirl()
+    flight.release(bodyX, bodyY, speedX, speedY, selectedScreen)
+  }
+  MascotFlight {
+    id: flight
+    screens: Quickshell.screens
+    halfW: mascot.hitbox.width / 2
+    halfH: mascot.hitbox.height / 2
+    room: Qt.rect(root.middleX, root.middleY, mascot.implicitWidth, mascot.implicitHeight)
+    held: root.held
+    onMoved: (x, y) => root.placeBody(x, y)
+    onBumped: (speed) => { if (speed > 150) mascot.bump(Math.min(1, speed / 2200)) }
+    onSettled: { root.clampPos(); root.savePos(); root.danceIfAsked() }
   }
 
   function clampPos() {
@@ -241,7 +269,7 @@ ShellRoot {
   Item { id: placeholder; property real u: 6; property real padX: 4; property real padTop: 6; implicitWidth: 144; implicitHeight: 108
          property Item hitbox: placeholder; property real bubbleAnchorY: 0; property string mood: "idle"
          property bool dancing: false; property real danceT: 0
-         function poke() {} function dance() { return false } function stopDance() {} function dancePlace() { return { away: 0, x: 0, y: 0 } } }
+         function poke() {} function bump() {} function whirl() {} function dance() { return false } function stopDance() {} function dancePlace() { return { away: 0, x: 0, y: 0 } } }
   Component { id: veyraComponent; Veyra {} }
   Component { id: aurenComponent; Auren {} }
   Component { id: neriComponent; Neri { voiceBox: cries } }
@@ -266,6 +294,8 @@ ShellRoot {
     m.grabX = Qt.binding(() => root.lastGrabOffset.x / root.u - m.padX)
     m.grabY = Qt.binding(() => root.lastGrabOffset.y / root.u - m.padTop)
     m.dragging = Qt.binding(() => root.dragging)
+    m.flying = Qt.binding(() => root.moving)
+    m.speedX = Qt.binding(() => flight.vx)
     Qt.callLater(root.restorePosition)
     Qt.callLater(root.geometryChanged)
   }
@@ -297,15 +327,15 @@ ShellRoot {
   // It dances all over the monitor it is on and comes back: home is where it was, and stays its saved place.
   readonly property bool dancing: mascot.dancing
   property bool away: false          // it isn't at home: dancing, or on its way back
-  property bool caught: false        // pressed in the middle of a dance: a click only ends the dance
+  property bool caught: false        // pressed in the middle of a dance or a throw: a click only ends that
   property real homeX: 0
   property real homeY: 0
   readonly property bool shown: positionReady && !place.hidden
-  onShownChanged: if (!shown) land()
+  onShownChanged: if (!shown) { land(); savePos() }
   function dance() {
     if (!shown) return "hidden"
     if (mood === "off") return "off"
-    return !grabArea && mascot.dance() ? "dancing" : "busy"
+    return !held && !moving && mascot.dance() ? "dancing" : "busy"
   }
   onDancingChanged: {
     quietSince = Date.now() / 1000
@@ -330,6 +360,11 @@ ShellRoot {
     else glide.restart()
   }
   function land() {                  // home at once: the screen or its size changed under it
+    if (!flight.resting) {
+      const rest = flight.flung ? flight.restAt(bodyX, bodyY) : flight.home
+      flight.halt()
+      placeBody(rest.x, rest.y)
+    }
     if (!away) return
     away = caught = false
     glide.stop()
@@ -345,6 +380,7 @@ ShellRoot {
   }
   readonly property bool held: grabArea !== null
   onHeldChanged: {
+    if (held && flight.grab()) caught = true
     if (held && away) { caught = true; glide.stop(); mascot.stopDance() }
     else if (!held) Qt.callLater(root.letGo)
   }
@@ -474,9 +510,9 @@ ShellRoot {
         }
         onGrabOffsetChanged: root.lastGrabOffset = grabOffset
         onMoved: (x, y) => root.moveMascot(overlay.modelData, x, y, grabOffset)
-        onDropped: { root.away = root.caught = false; root.finishDrag() }
+        onDropped: (speedX, speedY) => root.finishDrag(speedX, speedY)
         onTapped: (button) => {
-          if (root.caught) return                  // a click only ends the dance (letGo sends it home)
+          if (root.caught) return                  // a click only ends the dance or the throw (letGo)
           if (button === Qt.LeftButton) root.clicked()
           else if (button === Qt.RightButton) root.poke()
         }
@@ -556,7 +592,7 @@ ShellRoot {
   property string lastCaption: ""
   property real captionUntil: 0
   readonly property string bubbleText: {
-    if (!prefs.bubble || dragging) return ""
+    if (!prefs.bubble || dragging || flight.flung) return ""
     var d = st.detail || ""
     switch (mood) {
       case "listening":
@@ -574,7 +610,7 @@ ShellRoot {
     if (mood === "idle" && d === "heard nothing" && now - (st.since || 0) < 3) return "Didn't catch that"
     if (mood === "idle" && d === "cancelled" && now - (st.since || 0) < 2.5) return "Stopped"
     if (mood === "idle" && now < captionUntil) return lastCaption
-    if (hovered && hoverHint.shown && !away) return mood === "off" ? "Auren is off: click to start" : "Click to talk · drag · scroll to resize"
+    if (hovered && hoverHint.shown && !away) return mood === "off" ? "Auren is off: click to start" : "Click to talk · drag or throw · scroll to resize"
     return ""
   }
   // the control hints that bubbleText appends; shown pinned under the scrolling text
@@ -784,7 +820,8 @@ ShellRoot {
       if (!selectedScreen) return "no screen"
       root.posX = viewportWidth - mascot.implicitWidth - 40
       root.posY = viewportHeight - mascot.implicitHeight - 40
-      root.finishDrag()
+      root.clampPos()
+      root.savePos()
       return "reset"
     }
     function state(): string { return JSON.stringify({ hidden: place.hidden, size: place.size, x: root.posX, y: root.posY, mood: mascot.mood, mascot: root.kind, dancing: root.dancing, cry: cries.clip || undefined }) }

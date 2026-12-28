@@ -40,7 +40,7 @@ MascotBase {
   readonly property real stretchY: 1 + 0.03 * breath * wBreath + 0.06 * wTall + 0.08 * lv * wSpeak
                                    + 0.04 * lv * wListen - 0.15 * squashA - 0.07 * wSleep
   readonly property real stretchX: 1 - 0.02 * wTall - 0.03 * lv * wSpeak + 0.15 * squashA + 0.05 * wSleep
-  readonly property real lean: danceLean + wSway * 4 * osc(0.45) - wAsk * 8 + wSpeak * lv * 2.5 * osc(0.8)
+  readonly property real lean: danceLean + sway + wSway * 4 * osc(0.45) - wAsk * 8 + wSpeak * lv * 2.5 * osc(0.8)
 
   // ears: degrees of outward droop (negative = perked up)
   property real twitchL: 0
@@ -51,7 +51,7 @@ MascotBase {
   readonly property real earR: earBase + twitchR - wSway * 5 * osc(0.45) + wAsk * 38
                                + wListen * lv * 6 * osc(3.1)
 
-  readonly property real tailAngle: 8 * osc(0.3) * (1 - wWork) + wWork * 16 * osc(2.6) + (happy ? 18 * osc(3.2) : 0)
+  readonly property real tailAngle: 8 * osc(0.3) * (1 - wWork) + wWork * 16 * osc(2.6) + (happy ? 18 * osc(3.2) : 0) - sway * 1.3
                                     - wSway * 16 + wSpeak * lv * 10 * osc(1.3) + wSleep * 58 + wError * 26 - wAsk * 8
   function pawLift(i) {
     return wWork * Math.max(0, osc(5, i ? 0.5 : 0)) * 0.6 + (happy ? 0.7 : 0) + (i ? wSpeak * lv * 0.6 : 0)

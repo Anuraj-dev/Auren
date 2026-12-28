@@ -6,12 +6,13 @@ import QtQuick
 //
 // The contract (shell.qml and the bar plugin rely on it):
 //   in:  u, mood, level, jaw, lips, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off,
-//        dragging, placeX/Y, grabX/Y (optional: for a mascot that reacts to being pulled around)
+//        dragging, placeX/Y, grabX/Y (optional: for a mascot that reacts to being pulled around),
+//        flying, speedX (thrown: it moves by itself)
 //   out: implicitWidth/Height, padX/padTop (where the stage starts), hitbox (an Item placed in stage
 //        coordinates, for the input mask), bubbleAnchorY, accent (the mascot's colour),
 //        reach (how far it draws beyond its own size when it's pulled around)
 //        dancing, and dancePlace(): where the dance has taken it (the host moves it there, or it dances on the spot)
-//   fn:  poke(), cheer(), dance() (false when it can't now), stopDance()
+//   fn:  poke(), cheer(), bump(), whirl(), dance() (false when it can't now), stopDance()
 //
 // Every pose is a sum of oscillators (driven by one clock, t) times mood weights that fade in and
 // out, so moods blend into each other instead of jumping.
@@ -38,6 +39,8 @@ Item {
   property real placeY: 0
   property real grabX: 0            // where the pointer holds it, in stage units
   property real grabY: 0
+  property bool flying: false       // it moves across the screen with nobody holding it
+  property real speedX: 0           // px a second while it does
 
   // set by each mascot
   property real padX: 4             // the stage (the character's own grid) starts at (padX, padTop) units
@@ -68,6 +71,13 @@ Item {
   Behavior on wSleep { NumberAnimation { duration: 900 } }
   Behavior on wError { NumberAnimation { duration: 500; easing.type: Easing.InOutQuad } }
 
+  // Flying it leans into its way.
+  property real sway: 0             // degrees
+  function leanInto(dt) {
+    sway += (26 * Math.max(-0.8, Math.min(0.8, flying ? speedX / 1500 : 0)) - sway) * (1 - Math.exp(-9 * dt))
+    if (!flying && Math.abs(sway) < 0.05) sway = 0
+  }
+
   // Smoothed loudness: quick to rise, slower to fall, like a VU meter.
   property real lv: 0
   onLevelChanged: if (level > lv) lv = level
@@ -82,11 +92,13 @@ Item {
   // stopped once faded or asleep, so a quiet mascot costs almost nothing.
   property real t: 0
   readonly property bool lively: !off && (mood !== "idle" || pokeAnim.running || extraLively || dancing || dw > 0
+                                 || bumpAnim.running || flying || sway !== 0
                                  || wTall > 0.01 || wSway > 0.01 || wWork > 0.01 || wSpeak > 0.01 || wError > 0.01
                                  || wAsk > 0.01 && wAsk < 0.99)
   function tick(dt) {
     if (dancing || dw > 0) danceOn(dt)      // before t: what follows t (a mascot's own step) sees this moment of the dance
     t += dt
+    leanInto(dt)
     lv = Math.max(level, lv - dt * 2.2)
     jawNow += (jaw - jawNow) * (1 - Math.exp(-45 * dt))
     lipsNow += (lips - lipsNow) * (1 - Math.exp(-16 * dt))
@@ -116,10 +128,29 @@ Item {
   // It has said its piece. After a question it waits for the answer instead (awaiting arrives with the mood).
   function spoken() { if (mood === "idle" && !awaiting && !dancing) cheer() }
 
+  // It hit an edge of the screen, this hard (0..1).
+  function bump(hard) {
+    if (off || pokeAnim.running) return
+    bumpAnim.stop()
+    bumpAnim.squash = 0.2 + 0.7 * hard
+    bumpAnim.start()
+  }
+  // Thrown too fast: its eyes go round for a moment.
+  property bool dizzy: false
+  function whirl() { dizzy = !off; if (dizzy) dizzyTimer.restart() }
+  Timer { id: dizzyTimer; interval: 1600; onTriggered: c.dizzy = false }
+
   Timer { id: happyTimer; interval: 1300; onRunningChanged: c.happy = running }
 
   SequentialAnimation {
+    id: bumpAnim
+    property real squash: 0
+    NumberAnimation { target: c; property: "squashA"; to: bumpAnim.squash; duration: 60; easing.type: Easing.OutQuad }
+    NumberAnimation { target: c; property: "squashA"; to: 0; duration: 340; easing.type: Easing.OutBack }
+  }
+  SequentialAnimation {
     id: pokeAnim
+    onStarted: bumpAnim.stop()
     NumberAnimation { target: c; property: "squashA"; to: 0.55; duration: 90; easing.type: Easing.OutQuad }
     ParallelAnimation {
       NumberAnimation { target: c; property: "squashA"; to: -0.35; duration: 170; easing.type: Easing.OutQuad }
@@ -260,11 +291,13 @@ Item {
   readonly property real pointerDX: (pointerX - 0.5) * 2
   readonly property real pointerDY: (pointerY - 0.5) * 2
   readonly property real pointerReach: Math.max(1, Math.sqrt(pointerDX * pointerDX + pointerDY * pointerDY))
-  readonly property real lookXTarget: followPointer ? pointerDX / pointerReach
+  readonly property real lookXTarget: dizzy ? osc(1.8)
+                                    : followPointer ? pointerDX / pointerReach
                                     : mood === "thinking" ? (osc(0.22) > 0 ? 0.8 : -0.8)
                                     : mood === "working" ? osc(0.35) * 0.6
                                     : mood === "listening" || mood === "error" ? 0 : glanceX
-  readonly property real lookYTarget: followPointer ? pointerDY / pointerReach
+  readonly property real lookYTarget: dizzy ? osc(1.8, 0.25)
+                                    : followPointer ? pointerDY / pointerReach
                                     : mood === "thinking" ? -0.9
                                     : mood === "working" ? 0.7
                                     : mood === "listening" ? -0.35 : mood === "error" ? 0.5 : glanceY

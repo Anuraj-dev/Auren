@@ -52,6 +52,8 @@ After a reply it smiles (^ ^).
 ## Using it
 
 - **Drag** to move it anywhere; the place is remembered.
+- **Throw** it (Linux): let go in mid-swing. It keeps that speed, bounces off the edges of the screens, flies on to
+  the next monitor where there is one, and stays where it stops. Grab it to stop it.
 - **Click** it to talk (same as Super+A); click again to send. While Auren thinks, works or speaks, a click stops it (the bubble says "Press Super+A to stop"). When Auren is off, a click starts it.
 - **Right-click** for a poke (it hops).
 - **Neri can make little sounds** (Linux only for now): when you pick her up, carry her, put her down or poke her,
@@ -89,6 +91,9 @@ systemctl --user restart auren-mascot
   local position together. On startup it restores that monitor if connected, or uses an available
   monitor. Older saved positions still work. Resizing, switching characters or changing the
   display layout ends an active drag and keeps the mascot accessible without triggering talk.
+- **Throwing:** `MascotDragArea.qml` measures how fast the pointer moved in the last 90 ms before the release, and
+  `MascotFlight.qml` moves the mascot from there until it rests. Both share `motion.js`; the flight works in the
+  layout of all screens together and needs no compositor. The place is saved once the mascot is still.
 - **Animation:** every pose is oscillators driven by one clock × mood weights that fade in and out,
   so moods blend instead of jumping. The clock runs every frame only while Auren is doing something.
   Idle breathing is stepped at 10 fps, and the clock stops once the mascot has faded. All of this is in
@@ -159,7 +164,7 @@ systemctl --user restart auren-mascot
 
 The Qt interaction tests exercise the production `MascotDragArea` without a running desktop or
 daemon. They cover click jitter, fast movement, reversing at edges, fractional coordinates,
-cancellation, hiding/disabling, right-clicks, mixed buttons and repeated drags. CI runs them separately
+cancellation, hiding/disabling, right-clicks, mixed buttons and repeated drags; `tst_throw.qml` covers throws, bounces and several monitors. CI runs them separately
 from the Python suite:
 
 ```bash
@@ -179,16 +184,16 @@ A mascot is a folder under `mascot/mascots/<name>/` with `<Name>.qml`, whose roo
 (`mascots/common/`). The base holds the contract with `shell.qml` and the bar panel:
 - **in:** u, mood, level, jaw, lips, drowsy, asleep, sleepAnimation, mouse, awaiting, hovered, watching, pointerX/Y, off;
   and, for one that reacts to being pulled around, dragging, placeX/Y (where it is on screen) and grabX/Y
-  (where it is held), all in units;
+  (where it is held), all in units; flying and speedX (px a second) while it is thrown;
 - **out:** implicitWidth/Height, padX/padTop (where its stage starts), hitbox (an Item on the stage, the
   input mask), bubbleAnchorY, accent, reach (how far it draws past its own size when pulled: on macOS its
   window leaves that room);
-- **functions:** `poke()`, `cheer()`, `dance()`/`stopDance()`. While `dancing`, `shell.qml` puts it where
+- **functions:** `poke()`, `cheer()`, `bump()` (it hit an edge), `whirl()` (dizzy), `dance()`/`stopDance()`. While `dancing`, `shell.qml` puts it where
   `dancePlace()` says. By default it hops on the beat (add `danceLean` to its lean); for moves of its own set
   `ownDance` and draw from `beat` (40 of them) and `dw`, how much of the dance there is (0..1);
 - **for drawing:** the clock `t`, `osc(hz, phase)`, `pulse()`, `mix()`, mood weights (`wListen`, `wSway`,
   `wWork`, `wSpeak`, `wAsk`, `wSleep`, `wError`…), `lv` (smoothed loudness), `hopA`/`squashA`,
-  `happy`, `blink`, `lookX/Y`, `eyeShape`, `breath`. Shared pieces: `Zzz`, `Pointer`, `Sparkle`.
+  `sway` (how far it leans in flight), `happy`, `blink`, `lookX/Y`, `eyeShape`, `breath`. Shared pieces: `Zzz`, `Pointer`, `Sparkle`.
 
 Then add it to:
 - `kind` and the components in `shell.qml` (Omarchy) and `mac.qml` (macOS), and `kinds` in `gallery.qml`;

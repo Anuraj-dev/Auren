@@ -116,7 +116,7 @@ MascotBase {
   property string antic: ""           // wave, tug, catch
   property real anticT: 0
   function play(name) { if (off || asleep) return; antic = name; anticT = 0; s.mx = 14.6; s.my = -2.5 }
-  readonly property bool free: mood === "idle" && !awaiting && !asleep && !off && !happy && !dragging && !dancing
+  readonly property bool free: mood === "idle" && !awaiting && !asleep && !off && !happy && !dragging && !flying && !dancing
   onFreeChanged: if (!free) antic = ""
   Timer {
     running: c.free && !c.drowsy
@@ -186,12 +186,13 @@ MascotBase {
   }
 
   // ---- the puppeteer -----------------------------------------------------------------------
+  readonly property bool moving: dragging || flying
   property real lastT: 0
   onTChanged: {
     var dt = Math.min(0.12, t - lastT)
     lastT = t
     // how fast she is carried across the screen, in units a second
-    var moved = dt > 0 && (dragging || dw > 0)
+    var moved = dt > 0 && (moving || dw > 0)
     s.rawX = moved ? (placeX - s.atX) / dt : 0
     s.rawY = moved ? (placeY - s.atY) / dt : 0
     if (voiceBox && voiceBox.on) voiceBox.tick(dt, s.rawX, s.rawY)
@@ -466,9 +467,9 @@ MascotBase {
     P[0] -= cx * dt; P[1] -= cy * dt
     spring(P, 0, 0, dragging ? 13 : 12, dragging ? 0.5 : 0.28, dt)
     var stream = S.stream = near(S.stream, Math.min(1, fast * tame / 26), 12, dt)
-    S.whee = near(S.whee, dragging && fast > 45 ? 1 : 0, fast > 45 ? 3.5 : 1.6, dt)
+    S.whee = near(S.whee, moving && fast > 45 ? 1 : 0, fast > 45 ? 3.5 : 1.6, dt)
     if (Math.abs(cx) > 6) S.lead = near(S.lead, cx > 0 ? 1 : 0, 9, dt)
-    var delighted = dragging && mood !== "error" && S.whee > 0.5
+    var delighted = moving && mood !== "error" && S.whee > 0.5
     var glad = mood === "idle" && !awaiting && now < S.gladTill ? 1 : 0, far = Math.hypot(P[0], P[1])
     pullK = Math.min(0.26, far * 0.075)
     if (far > 0.02) pullA = Math.atan2(-P[0], P[1]) * 57.29578
@@ -744,7 +745,7 @@ MascotBase {
       }
       m.age += dt; m.vx *= 1 - 1.8 * dt; m.vy *= 1 - 1.8 * dt; m.sx += m.vx * dt; m.sy += m.vy * dt
     }
-    if (dragging && fast > 40 && now > S.trailAt) {
+    if (moving && fast > 40 && now > S.trailAt) {
       S.trailAt = now + 0.045
       emit(8 + X + (random() - 0.5) * 7, 10 + Y + random() * 4, 0, 0.6, 0.55 + random() * 0.35, 0.8 + random() * 0.8)
     }
