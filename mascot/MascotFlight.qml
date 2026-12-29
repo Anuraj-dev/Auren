@@ -21,7 +21,9 @@ Item {
   property bool flung: false
   property bool resting: true
 
-  readonly property real slow: 45    // px a second: slower than this is put down, not thrown
+  // px a second. Moving it somewhere, people let go while the hand still brakes: only a fast release is a throw.
+  readonly property real throwSpeed: 1000
+  readonly property real slow: 45    // a throw slower than this is over
   readonly property real fastest: 3800
 
   signal moved(real x, real y)
@@ -38,7 +40,7 @@ Item {
   /// Let go at this place with this speed. Put down gently, it stays on `screen`.
   function release(x, y, speedX, speedY, screen) {
     px = x; py = y
-    flung = Math.hypot(speedX, speedY) >= slow
+    flung = Math.hypot(speedX, speedY) >= throwSpeed
     vx = flung ? speedX : 0; vy = flung ? speedY : 0
     home = restAt(x, y, flung ? null : screen)
     resting = false

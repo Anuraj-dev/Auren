@@ -53,6 +53,12 @@ Item {
       compare(Math.round(f.py), 500)
       compare(settled.count, 1); compare(bumped.count, 0)
     }
+    function test_let_go_while_the_hand_brakes_it_stays_there() {
+      const f = flight(one)
+      f.release(500, 500, 700, -300, one[0])
+      fly(f)
+      compare(f.px, 500); compare(f.py, 500)
+    }
     function test_it_bounces_off_every_edge_data() {
       return [{ tag: "left", vx: -3000, vy: 0 }, { tag: "right", vx: 3000, vy: 0 }, { tag: "top", vx: 0, vy: -3000 }, { tag: "bottom", vx: 0, vy: 3000 }]
     }
