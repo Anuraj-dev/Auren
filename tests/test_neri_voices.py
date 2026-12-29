@@ -26,6 +26,12 @@ def test_the_panel_offers_the_voices_there_are():
     assert sorted(KNOWN) == sorted(d.name for d in VOICES.iterdir() if d.is_dir())
 
 
+def test_her_sounds_are_off_until_someone_chooses_a_voice():
+    panel = (REPO / "omarchy-plugin/Panel.qml").read_text()
+    for source in (SHELL, panel):
+        assert re.search(r'property string neriVoice: "(\w+)"', source).group(1) == "off"
+
+
 @pytest.mark.parametrize("voice", KNOWN)
 def test_every_voice_has_every_clip(voice):
     assert sorted(f.stem for f in (VOICES / voice).glob("*.flac")) == _clips()

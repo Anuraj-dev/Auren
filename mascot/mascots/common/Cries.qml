@@ -15,6 +15,7 @@ Item {
   property bool asleep: false
   property bool talking: false       // Auren's voice is sounding: it also speaks while it works
   property bool elsewhere: false     // asked from a phone: nobody may be at this desk
+  property bool danceElsewhere: false      // the same for the dance: it outlasts the request
   property bool stopped: false       // the last request was cancelled, or nothing was said
 
   signal cry(string clip)
@@ -91,19 +92,26 @@ Item {
   property real worked: 0
   property real nextWork: 0
   property real workGap: 0
+  // Auren goes idle just before its voice has died away: what she has to say then waits for that.
+  property bool owed: false
+  onTalkingChanged: if (!talking) Qt.callLater(settled)
   onMoodChanged: {
     pending = ""
+    owed = mood === "idle" || mood === "error"
     if (mood === "listening" || (mood === "thinking" && lastMood === "idle")) worked = 0
     if (mood === "working" && worked === 0) { nextWork = 2.2; workGap = 9 }
-    if (mood === "error" && !elsewhere) say("oops")
+    if (mood === "error") settled()
     if (lastMood === "starting") woke = true
     lastMood = mood
     if (mood === "idle") Qt.callLater(settled)
   }
-  onAwaitingChanged: if (awaiting && mood === "idle") Qt.callLater(settled)
+  onAwaitingChanged: if (awaiting && mood === "idle") { owed = true; Qt.callLater(settled) }
   function settled() {
-    if (mood !== "idle") return
-    if (!still && woke) { bounce(); say("hello", 0.38) }
+    if (!owed || talking) return
+    owed = false
+    if (mood === "error") { worked = 0; if (!elsewhere) say("oops"); return }
+    if (dancing) { if (!danceElsewhere) say("giggle") }
+    else if (!still && woke) { bounce(); say("hello", 0.38) }
     else if (!elsewhere && awaiting) say("question")
     else if (!still && !elsewhere && !stopped && worked >= 3) { bounce(); say("done", 0.38) }
     woke = false
@@ -146,7 +154,10 @@ Item {
     say(pets % 3 === 0 ? "giggle" : "pet", mood === "error" ? 0.31 : 0.38)
   }
 
-  onDancingChanged: if (dancing) say("giggle"); else if (danced && !dragging) say("done")
+  onDancingChanged: {
+    if (dancing) { worked = 0; owed = true; settled() }
+    else if (danced && !dragging && !danceElsewhere) say("done")
+  }
   property real yawnedAt: -3600
   onAsleepChanged: {
     if (still || !asleep || mood !== "idle" || clock() - yawnedAt < 3600) return

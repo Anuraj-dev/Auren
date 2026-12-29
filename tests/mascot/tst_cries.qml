@@ -147,6 +147,61 @@ Item {
       pass(c, 0.4)
       compare(heard, ["done"])
     }
+    function test_what_she_has_to_say_waits_for_aurens_last_word() {
+      var c = make({ mood: "working" })
+      pass(c, 3.5)
+      c.talking = true
+      c.mood = "speaking"
+      c.mood = "idle"                    // the state goes idle while the voice still rings
+      wait(20)
+      pass(c, 0.4)
+      compare(heard, [])
+      c.talking = false
+      wait(20)
+      pass(c, 0.4)
+      compare(heard, ["done"])
+      c.talking = true
+      c.mood = "speaking"
+      c.mood = "idle"
+      c.awaiting = true
+      wait(20)
+      compare(heard, ["done"])
+      c.talking = false
+      wait(20)
+      compare(heard, ["done", "question"])
+      c.awaiting = false
+      c.talking = true                   // "Watch this!"
+      c.mood = "speaking"
+      c.mood = "idle"
+      c.dancing = true
+      wait(20)
+      compare(heard, ["done", "question"])
+      c.talking = false
+      wait(20)
+      compare(heard, ["done", "question", "giggle"])
+    }
+    function test_what_she_had_to_say_is_dropped_when_the_next_request_comes_first() {
+      var c = make({ mood: "working" })
+      pass(c, 3.5)
+      c.talking = true
+      c.mood = "speaking"
+      c.mood = "idle"
+      wait(20)
+      c.mood = "listening"
+      c.talking = false
+      wait(20)
+      pass(c, 0.4)
+      compare(heard, [])
+    }
+    function test_no_done_after_an_error() {
+      var c = make({ mood: "working" })
+      pass(c, 3.5)
+      c.mood = "error"
+      c.mood = "idle"
+      wait(20)
+      pass(c, 0.4)
+      compare(heard, ["oops"])
+    }
     function test_a_question_an_error_and_waking_up() {
       var c = make({ mood: "starting" })
       c.mood = "idle"
@@ -172,6 +227,15 @@ Item {
       typeFor(c, 30)
       c.mood = "error"
       c.mood = "idle"
+      wait(20)
+      compare(heard, [])
+    }
+    function test_a_dance_asked_for_from_a_phone_makes_no_noise_at_the_desk() {
+      var c = make({ elsewhere: true, danceElsewhere: true })
+      c.dancing = true
+      c.elsewhere = false                // the request is over long before the dance
+      c.danced = true
+      c.dancing = false
       wait(20)
       compare(heard, [])
     }

@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import "../../mascot/mascots/auren"
+import "../../mascot/mascots/common"
 import "../../mascot/mascots/veyra"
 import "../../mascot/mascots/neri"
 
@@ -12,6 +13,7 @@ Item {
   Auren { id: auren; mood: "speaking"; level: 0.8; jaw: 0; lips: 0.5 }
   Veyra { id: veyra; mood: "speaking"; level: 0.8; jaw: 0; lips: 0.5 }
   Neri { id: neri; mood: "speaking"; level: 0.8; jaw: 0; lips: 0.5 }
+  Neri { id: singer; mood: "speaking"; level: 0.8; jaw: 0; lips: 0.5; voiceBox: Cries { on: true; mood: "speaking"; talking: true } }
 
   TestCase {
     name: "MascotLips"
@@ -20,7 +22,8 @@ Item {
     function test_the_mouth_follows_jaw_and_lips_data() {
       return [{ tag: "auren", m: auren, open: "mouthOpen", wide: "lipsNow" },
               { tag: "veyra", m: veyra, open: "mouthOpen", wide: "lipsNow" },
-              { tag: "neri", m: neri, open: "mouthO", wide: "mouthW" }]
+              { tag: "neri", m: neri, open: "mouthO", wide: "mouthW" },
+              { tag: "neri with sounds of her own", m: singer, open: "mouthO", wide: "mouthW" }]
     }
     function test_the_mouth_follows_jaw_and_lips(d) {
       tryVerify(() => d.m.wSpeak > 0.99)

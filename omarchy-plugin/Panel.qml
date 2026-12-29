@@ -172,7 +172,7 @@ Panel {
       property bool sleepAnimation: true
       property string mascot: "auren"
       property bool matchVoice: true      // picking a mascot also picks its voice (Auren speaks with Trevor)
-      property string neriVoice: "bubble" // Neri's own little sounds: mochi, bubble, pip or off
+      property string neriVoice: "off"    // Neri's own little sounds: mochi, bubble, pip or off
       property real neriVolume: 0.6
     }
   }

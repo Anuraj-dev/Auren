@@ -50,7 +50,7 @@ ShellRoot {
       property bool bubble: true          // speech bubble with transcript and captions
       property bool sleepAnimation: true  // keep breathing (and drifting z's) when faded or asleep; false saves CPU
       property string mascot: "auren"     // auren, veyra or neri
-      property string neriVoice: "bubble" // Neri's own little sounds: mochi, bubble, pip or off
+      property string neriVoice: "off"    // Neri's own little sounds: mochi, bubble, pip or off
       property real neriVolume: 0.6
     }
   }
@@ -283,10 +283,12 @@ ShellRoot {
   // `auren-ctl dance`, or "dance" said to it: the daemon notes when it was asked in state.json, and it starts
   // once Auren is done talking.
   property real danced: 0
+  property bool danceElsewhere: false      // asked from a phone: no sounds at this desk
   property bool encore: false        // asked again in the middle of a dance: it goes once more when this one is over
   function danceIfAsked() {
     var asked = st.dance || 0
     if (!asked || asked === danced || Date.now() / 1000 - asked > 30) return
+    danceElsewhere = st.origin === "phone"
     if (dancing) { encore = true; danced = asked }
     else if (dance() === "dancing") danced = asked
   }
@@ -366,6 +368,7 @@ ShellRoot {
     asleep: root.asleep
     talking: sounding.running
     elsewhere: root.st.origin === "phone"
+    danceElsewhere: root.danceElsewhere
     stopped: root.st.detail === "cancelled" || root.st.detail === "heard nothing"
     onCry: (clip) => root.sing(clip)
     onHush: root.hush()
@@ -772,7 +775,7 @@ ShellRoot {
     function toggle(): string { place.hidden = !place.hidden; return place.hidden ? "hidden" : "shown" }
     function poke(): string { root.poke(); return "poked" }
     function cry(clip: string): string { cries.say(clip); return cries.on ? "ok" : "silent" }
-    function dance(): string { return root.dance() }
+    function dance(): string { root.danceElsewhere = false; return root.dance() }
     function size(value: real): string { place.size = Math.max(0.6, Math.min(2.2, value)); return String(place.size) }
     function reset(): string {
       grabArea?.cancelDrag()

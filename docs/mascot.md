@@ -10,7 +10,7 @@ Mascot page, or set `mascot` in `~/.config/auren/mascot.json`; it switches live.
 | Runs as | `auren-mascot.service`, a systemd user service: `qs -n -p ~/.local/share/auren/mascot` |
 | Reads | `$XDG_RUNTIME_DIR/auren/state.json` (state, live transcript, activity, caption, yes/no question), `$XDG_RUNTIME_DIR/auren/level` (mic or voice loudness and the voice's mouth shape, 20-25/s) |
 | Remembers | `~/.local/state/auren/mascot.json` (monitor, position, size, visibility) |
-| Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel), `neriVoice` bubble (or mochi, pip, off), `neriVolume` 0.6 |
+| Preferences | `~/.config/auren/mascot.json` (optional): `mascot` auren (or veyra, neri), `idleOpacity` 0.45, `fadeAfter` 12 s, `sleepAfter` 240 s, `bubble` true, `sleepAnimation` true, `matchVoice` true (read by the bar panel), `neriVoice` off (or mochi, bubble, pip), `neriVolume` 0.6 |
 
 ## The characters
 
@@ -54,10 +54,10 @@ After a reply it smiles (^ ^).
 - **Drag** to move it anywhere; the place is remembered.
 - **Click** it to talk (same as Super+A); click again to send. While Auren thinks, works or speaks, a click stops it (the bubble says "Press Super+A to stop"). When Auren is off, a click starts it.
 - **Right-click** for a poke (it hops).
-- **Neri makes little sounds** (Linux only for now): when you pick her up, carry her, put her down or poke her, now
-  and then while she works, and when she is done, has a question or something went wrong. She has three voices,
-  Mochi, Bubble and Pip: choose one, set the loudness or turn them off on the panel's Mascot page. She is silent
-  while Auren listens or talks, and a request from your phone makes no sound at the desk.
+- **Neri can make little sounds** (Linux only for now): when you pick her up, carry her, put her down or poke her,
+  now and then while she works, and when she is done, has a question or something went wrong. They are off until you
+  choose one of her three voices, Mochi, Bubble or Pip, on the panel's Mascot page, which also sets the loudness.
+  She is silent while Auren listens or talks, and a request from your phone makes no sound at the desk.
 - **Scroll** over it to resize.
 - **"Dance"** (or "show me your moves", `auren-ctl dance`, or Dance on the panel's Mascot page): it dances for
   twenty seconds, across the screen and back to its place. Neri has a routine of her own: a groove, arms
